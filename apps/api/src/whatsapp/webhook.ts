@@ -2,7 +2,7 @@ import { Router } from "express";
 import { runAgent, FALLBACK_REPLY, type LLM } from "../agent/agent.js";
 import { config } from "../config.js";
 import { logger } from "../logger.js";
-import type { BookingRepo } from "../services/bookings.js";
+import type { Services } from "../services/index.js";
 import type { ChatStore } from "../store/chatStore.js";
 import type { Sender } from "./client.js";
 import { verifySignature } from "./signature.js";
@@ -20,7 +20,7 @@ interface WaMessage {
   text?: { body: string };
 }
 
-export function createWebhookRouter(deps: { llm: LLM; store: ChatStore; bookings: BookingRepo; sender: Sender }) {
+export function createWebhookRouter(deps: { llm: LLM; store: ChatStore; services: Services; sender: Sender }) {
   const router = Router();
 
   // Meta calls this once when you register the webhook.
@@ -57,7 +57,7 @@ export function createWebhookRouter(deps: { llm: LLM; store: ChatStore; bookings
     }
 
     try {
-      const reply = await runAgent({ userId: msg.from, text: msg.text.body, llm: deps.llm, store: deps.store, bookings: deps.bookings });
+      const reply = await runAgent({ userId: msg.from, text: msg.text.body, llm: deps.llm, store: deps.store, services: deps.services });
       await deps.sender.sendText(msg.from, reply || FALLBACK_REPLY);
     } catch (err) {
       log.error({ err }, "agent failed");

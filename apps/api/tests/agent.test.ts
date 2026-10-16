@@ -1,7 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { describe, expect, it } from "vitest";
 import { runAgent, FALLBACK_REPLY, type LLM } from "../src/agent/agent.js";
-import { BookingRepo } from "../src/services/bookings.js";
+import { createServices } from "../src/services/index.js";
 import { ChatStore } from "../src/store/chatStore.js";
 
 const NOW = new Date("2026-10-16T05:00:00Z");
@@ -15,42 +15,52 @@ function scripted(responses: Anthropic.Message[]): LLM {
   return { messages: { create: async () => responses[i++] ?? responses[responses.length - 1] } };
 }
 
+const run = (llm: LLM, services = createServices("Asia/Kolkata"), userId = "911") =>
+  runAgent({ userId, text: "hi", llm, store: new ChatStore(), services, now: NOW }).then((reply) => ({ reply, services }));
+
 describe("runAgent", () => {
-  it("runs a tool and returns the final text", async () => {
-    const bookings = new BookingRepo("Asia/Kolkata");
+  it("runs tools and returns the final text", async () => {
     const llm = scripted([
-      msg([toolUse("t1", "book_appointment", { service_id: "haircut", date: "2026-10-17", time: "11:00", customer_name: "Asha" })]),
-      msg([text("Booked!")]),
+      msg([toolUse("t1", "check_refund_eligibility", { order_id: "ORD-1001" })]),
+      msg([text("Yes, that order is eligible.")]),
     ]);
-    const reply = await runAgent({ userId: "911", text: "book me", llm, store: new ChatStore(), bookings, now: NOW });
-    expect(reply).toBe("Booked!");
-    expect(bookings.listForPhone("911")).toHaveLength(1);
+    const { reply } = await run(llm);
+    expect(reply).toBe("Yes, that order is eligible.");
   });
 
-  it("books for the WhatsApp sender, never a phone supplied by the model", async () => {
-    const bookings = new BookingRepo("Asia/Kolkata");
+  it("creates tickets for the WhatsApp sender, never a phone supplied by the model", async () => {
     const llm = scripted([
-      msg([toolUse("t1", "book_appointment", { service_id: "haircut", date: "2026-10-17", time: "11:00", customer_name: "A", phone: "999" })]),
-      msg([text("ok")]),
+      msg([toolUse("t1", "create_ticket", { category: "refund", subject: "Refund request", description: "Earbuds are faulty", order_id: "ORD-1001", phone: "999" })]),
+      msg([text("Ticket created.")]),
     ]);
-    await runAgent({ userId: "911", text: "x", llm, store: new ChatStore(), bookings, now: NOW });
-    expect(bookings.listForPhone("999")).toHaveLength(0);
-    expect(bookings.listForPhone("911")).toHaveLength(1);
+    const { services } = await run(llm);
+    expect(services.tickets.listForPhone("911")).toHaveLength(1);
+    expect(services.tickets.listForPhone("999")).toHaveLength(0);
   });
 
-  it("feeds tool errors back to the model instead of crashing", async () => {
+  it("refuses tickets for orders the customer does not own", async () => {
+    const services = createServices("Asia/Kolkata");
+    services.orders.ensureDemoData("911", NOW);
     const llm = scripted([
-      msg([toolUse("t1", "check_availability", { date: "not-a-date" })]),
-      msg([text("Sorry, what date?")]),
+      msg([toolUse("t1", "create_ticket", { category: "refund", subject: "Refund request", description: "Not my order", order_id: "ORD-1001" })]),
+      msg([text("I can't find that order.")]),
     ]);
-    const reply = await runAgent({ userId: "911", text: "x", llm, store: new ChatStore(), bookings: new BookingRepo(), now: NOW });
-    expect(reply).toBe("Sorry, what date?");
+    await run(llm, services, "922");
+    expect(services.tickets.listForPhone("922")).toHaveLength(0);
+  });
+
+  it("feeds validation errors back to the model instead of crashing", async () => {
+    const llm = scripted([
+      msg([toolUse("t1", "create_ticket", { category: "nonsense", subject: "x", description: "y" })]),
+      msg([text("Could you tell me more about the issue?")]),
+    ]);
+    const { reply, services } = await run(llm);
+    expect(reply).toBe("Could you tell me more about the issue?");
+    expect(services.tickets.listForPhone("911")).toHaveLength(0);
   });
 
   it("stops looping after the step cap", async () => {
-    const llm = scripted([msg([toolUse("t1", "list_services", {})])]);
-    const store = new ChatStore();
-    const reply = await runAgent({ userId: "911", text: "x", llm, store, bookings: new BookingRepo(), now: NOW });
+    const { reply } = await run(scripted([msg([toolUse("t1", "list_my_orders", {})])]));
     expect(reply).toBe(FALLBACK_REPLY);
   });
 });

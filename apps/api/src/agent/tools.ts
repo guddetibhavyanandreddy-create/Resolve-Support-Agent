@@ -1,70 +1,95 @@
 import { z } from "zod";
 import type Anthropic from "@anthropic-ai/sdk";
-import { BookingError, type BookingRepo } from "../services/bookings.js";
+import { DomainError } from "../services/errors.js";
+import type { Services } from "../services/index.js";
+import { CATEGORIES, PRIORITIES } from "../services/tickets.js";
 
-const date = z.string().describe("Date in YYYY-MM-DD format");
+const orderId = z.string().describe("Order id, e.g. ORD-1001");
+const ticketId = z.string().describe("Ticket id, e.g. TKT-0001");
 
 const schemas = {
-  list_services: z.object({}),
-  check_availability: z.object({ date }),
-  book_appointment: z.object({
-    service_id: z.string().describe("Service id, e.g. haircut"),
-    date,
-    time: z.string().regex(/^\d{2}:\d{2}$/).describe("Slot start in HH:MM, 24h"),
-    customer_name: z.string().min(1).max(80),
+  search_faq: z.object({ query: z.string().min(2).max(200).describe("The customer's question in a few keywords") }),
+  list_my_orders: z.object({}),
+  get_order: z.object({ order_id: orderId }),
+  check_refund_eligibility: z.object({ order_id: orderId }),
+  create_ticket: z.object({
+    category: z.enum(CATEGORIES),
+    priority: z.enum(PRIORITIES).default("normal"),
+    subject: z.string().min(3).max(120),
+    description: z.string().min(10).max(1000).describe("What happened and what the customer wants"),
+    order_id: orderId.optional(),
   }),
-  list_my_bookings: z.object({}),
-  cancel_booking: z.object({ booking_id: z.string().describe("Booking id, e.g. BK0001") }),
+  list_my_tickets: z.object({}),
+  get_ticket: z.object({ ticket_id: ticketId }),
+  escalate_to_human: z.object({ ticket_id: ticketId, reason: z.string().min(5).max(300) }),
 } as const;
 
-const descriptions: Record<keyof typeof schemas, string> = {
-  list_services: "List the salon's services with duration and price.",
-  check_availability: "List free appointment slots for a date.",
-  book_appointment: "Book an appointment for the current customer. Only call after the customer confirmed details.",
-  list_my_bookings: "List the current customer's upcoming confirmed bookings.",
-  cancel_booking: "Cancel one of the current customer's bookings.",
+type ToolName = keyof typeof schemas;
+
+const descriptions: Record<ToolName, string> = {
+  search_faq: "Search the company knowledge base for policies (shipping, returns, refunds, warranty, payments, hours).",
+  list_my_orders: "List the current customer's orders with status.",
+  get_order: "Get full details of one of the customer's orders, including tracking.",
+  check_refund_eligibility: "Check whether an order is eligible for a refund under policy.",
+  create_ticket: "Open a support ticket for the current customer. Only after the customer confirmed the issue.",
+  list_my_tickets: "List the current customer's tickets and their status.",
+  get_ticket: "Get the status of one of the customer's tickets.",
+  escalate_to_human: "Hand the ticket to a human support agent.",
 };
 
-export const toolDefinitions: Anthropic.Tool[] = (Object.keys(schemas) as (keyof typeof schemas)[]).map((name) => {
+export const toolDefinitions: Anthropic.Tool[] = (Object.keys(schemas) as ToolName[]).map((name) => {
   const { $schema: _omit, ...input_schema } = z.toJSONSchema(schemas[name]) as Record<string, unknown>;
   return { name, description: descriptions[name], input_schema: input_schema as Anthropic.Tool.InputSchema };
 });
 
 export interface ToolContext {
   phone: string; // taken from WhatsApp, never from the model
-  bookings: BookingRepo;
+  services: Services;
   now: Date;
 }
 
-/** Runs a tool. Validation failures and business-rule errors are returned to the model, not thrown. */
+/** Runs a tool. Validation and business-rule errors are returned to the model, not thrown. */
 export function executeTool(name: string, rawInput: unknown, ctx: ToolContext): { ok: boolean; data: unknown } {
   if (!(name in schemas)) return { ok: false, data: `Unknown tool ${name}` };
-  const tool = name as keyof typeof schemas;
+  const tool = name as ToolName;
   const parsed = schemas[tool].safeParse(rawInput);
   if (!parsed.success) return { ok: false, data: `Invalid input: ${parsed.error.message}` };
 
+  const { orders, tickets, kb } = ctx.services;
+  const phone = ctx.phone;
+  const input = parsed.data as any;
+
   try {
-    const input = parsed.data as Record<string, string>;
     switch (tool) {
-      case "list_services":
-        return { ok: true, data: ctx.bookings.listServices() };
-      case "check_availability":
-        return { ok: true, data: { date: input.date, freeSlots: ctx.bookings.getAvailability(input.date, ctx.now) } };
-      case "book_appointment":
+      case "search_faq": {
+        const results = kb.search(input.query);
+        return { ok: true, data: results.length ? results : "No matching article. Offer to create a ticket." };
+      }
+      case "list_my_orders":
+        return { ok: true, data: orders.listForPhone(phone) };
+      case "get_order":
+        return { ok: true, data: orders.get(input.order_id, phone) };
+      case "check_refund_eligibility":
+        return { ok: true, data: orders.refundEligibility(input.order_id, phone, ctx.now) };
+      case "create_ticket": {
+        if (input.order_id) orders.get(input.order_id, phone); // ownership check
         return {
           ok: true,
-          data: ctx.bookings.create(
-            { phone: ctx.phone, customerName: input.customer_name, serviceId: input.service_id, date: input.date, time: input.time },
+          data: tickets.create(
+            { phone, category: input.category, priority: input.priority, subject: input.subject, description: input.description, orderId: input.order_id?.toUpperCase() },
             ctx.now,
           ),
         };
-      case "list_my_bookings":
-        return { ok: true, data: ctx.bookings.listForPhone(ctx.phone) };
-      case "cancel_booking":
-        return { ok: true, data: ctx.bookings.cancel(input.booking_id, ctx.phone) };
+      }
+      case "list_my_tickets":
+        return { ok: true, data: tickets.listForPhone(phone) };
+      case "get_ticket":
+        return { ok: true, data: tickets.get(input.ticket_id, phone) };
+      case "escalate_to_human":
+        return { ok: true, data: tickets.escalate(input.ticket_id, phone, input.reason) };
     }
   } catch (err) {
-    if (err instanceof BookingError) return { ok: false, data: err.message };
+    if (err instanceof DomainError) return { ok: false, data: err.message };
     throw err;
   }
 }

@@ -1,8 +1,15 @@
-# WhatsApp Booking Agent
+# WhatsApp Customer Support Agent
 
-An AI agent that lives inside WhatsApp and handles appointment workflows end to end: it answers questions, checks availability, books, lists and cancels appointments, and hands off to a human when it can't help. The demo business is a salon, but the workflow layer is swappable.
+An AI support agent that lives inside WhatsApp. Customers message it like a person; it answers policy questions from a knowledge base, looks up orders, checks refund eligibility, opens support tickets, and hands off to a human agent when it should.
 
 Built with **Node.js, Express, TypeScript, Claude (tool use) and the WhatsApp Cloud API**.
+
+## What a conversation looks like
+
+> **Customer:** my earbuds stopped working, can I get a refund?
+> **Agent:** Sorry to hear that! Order ORD-1001 was delivered 3 days ago, so it's within our 7-day refund window. Want me to open a refund ticket?
+> **Customer:** yes
+> **Agent:** Done. Ticket TKT-0001 is open; our team reviews refund requests within 24 hours.
 
 ## Architecture
 
@@ -13,30 +20,44 @@ flowchart LR
   E --> S{Signature valid?\nDuplicate?\nRate limited?}
   S -->|ok| A[Agent loop]
   A <--> L[Claude + tools]
-  A --> T[Booking tools\nzod-validated]
-  T --> D[(Store)]
+  A --> T[Tools - zod validated]
+  T --> O[Orders]
+  T --> K[Knowledge base]
+  T --> TK[Tickets + human handoff]
   A -->|reply| M
 ```
 
+## Agent tools
+
+| Tool | Purpose |
+| --- | --- |
+| `search_faq` | Policy answers from the knowledge base |
+| `list_my_orders`, `get_order` | Order status and tracking |
+| `check_refund_eligibility` | 7-day refund window, enforced in code |
+| `create_ticket` | Open a ticket (category, priority, linked order) |
+| `list_my_tickets`, `get_ticket` | Ticket status |
+| `escalate_to_human` | Flag a ticket for a human support agent |
+
 ## Design decisions
 
-- **The model never owns identity.** The customer's phone number comes from the WhatsApp payload, not from tool arguments, so the model cannot book or cancel on someone else's behalf.
-- **Business rules live in code, not the prompt.** Slots, Sundays, past dates and double bookings are enforced by `BookingRepo`; the model gets the error back and corrects itself.
-- **Every tool input is validated with zod**, and tool JSON schemas are generated from the same zod definitions.
-- **Webhook safety:** HMAC signature check over the raw body (timing-safe), fast 200 ack, message-ID dedupe (Meta retries), per-user rate limit.
-- **Bounded agent loop:** max 5 tool steps, history trimmed on safe boundaries, graceful fallback message and failed LLM calls never corrupt stored history.
-- **Testable by design:** the LLM and WhatsApp sender are injected, so the agent loop is tested with a scripted fake model.
+- **The model never owns identity.** The customer's phone number comes from the WhatsApp payload, not from tool arguments, so the model cannot read or modify anyone else's orders or tickets.
+- **Policy lives in code, not the prompt.** Refund windows, duplicate-ticket blocking and open-ticket caps are enforced by services; the model gets the error back and adapts.
+- **Every tool input is validated with zod**, and the tool JSON schemas are generated from those same definitions.
+- **No existence leaks.** "Order not found" and "not your order" return the same message.
+- **Webhook safety:** timing-safe HMAC signature check over the raw body, fast 200 ack, message-ID dedupe (Meta retries), per-user rate limit.
+- **Bounded agent loop:** max 5 tool steps, history trimmed on safe boundaries, a graceful fallback, and failed LLM calls never corrupt stored history.
+- **Testable by design:** the LLM and WhatsApp sender are injected, so the loop is tested with a scripted fake model.
 
 ## Project structure
 
 ```
 apps/api/
   src/agent/      agent loop, tool definitions, system prompt
-  src/services/   booking rules
+  src/services/   orders, tickets, knowledge base
   src/store/      history, dedupe, rate limit (in-memory, swappable)
   src/whatsapp/   webhook router, signature check, send client
   tests/          vitest
-apps/dashboard/   planned React admin panel
+apps/dashboard/   planned React support console
 ```
 
 ## Run locally
@@ -59,12 +80,13 @@ npm test
 
 - [x] Agent loop, tools, validation, tests, CI
 - [x] WhatsApp webhook with signature check, dedupe, rate limiting
-- [ ] Postgres (Prisma) replacing the in-memory store
-- [ ] BullMQ queue + reminder template messages
-- [ ] Human handoff flag
-- [ ] React dashboard
+- [x] Orders, refunds, tickets, FAQ search, human escalation
+- [ ] Postgres (Prisma) replacing the in-memory stores
+- [ ] BullMQ queue + ticket status notifications via template messages
+- [ ] React support console (tickets, escalations, conversation traces)
+- [ ] Embedding-based FAQ search
 - [ ] Deployment + demo video
 
 ## Notes
 
-Replies within 24h of a customer's message are free-form; messages you initiate (reminders) require pre-approved templates. Check Meta's current pricing before quoting costs.
+Demo mode seeds sample orders for each new number; connect a real order system for production. Replies within 24h of a customer's message are free-form; messages you initiate (notifications) require pre-approved templates. Check Meta's current pricing before quoting costs.

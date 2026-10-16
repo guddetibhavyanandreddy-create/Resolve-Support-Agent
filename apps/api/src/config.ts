@@ -5,6 +5,8 @@ const schema = z.object({
   PORT: z.coerce.number().default(3000),
   LOG_LEVEL: z.string().default("info"),
   BUSINESS_TZ: z.string().default("Asia/Kolkata"),
+  COMPANY_NAME: z.string().default("Nimbus Store"),
+  DEMO_MODE: z.enum(["true", "false"]).default("true").transform((v) => v === "true"),
   ANTHROPIC_API_KEY: z.string().optional(),
   ANTHROPIC_MODEL: z.string().default("claude-sonnet-5-5"),
   WA_VERIFY_TOKEN: z.string().default("dev-verify-token"),

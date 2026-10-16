@@ -1,7 +1,8 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { config } from "../config.js";
 import { logger } from "../logger.js";
-import { localNow, type BookingRepo } from "../services/bookings.js";
+import type { Services } from "../services/index.js";
+import { localNow } from "../services/time.js";
 import type { ChatStore } from "../store/chatStore.js";
 import { systemPrompt } from "./prompts.js";
 import { executeTool, toolDefinitions } from "./tools.js";
@@ -18,18 +19,19 @@ export async function runAgent(opts: {
   text: string;
   llm: LLM;
   store: ChatStore;
-  bookings: BookingRepo;
+  services: Services;
   now?: Date;
 }): Promise<string> {
-  const { userId, text, llm, store, bookings } = opts;
+  const { userId, text, llm, store, services } = opts;
   const now = opts.now ?? new Date();
+  if (config.DEMO_MODE) services.orders.ensureDemoData(userId, now);
   const history: Anthropic.MessageParam[] = [...store.getHistory(userId), { role: "user", content: text }];
 
   for (let step = 0; step < MAX_STEPS; step++) {
     const res = await llm.messages.create({
       model: config.ANTHROPIC_MODEL,
       max_tokens: 1000,
-      system: systemPrompt(localNow(now, config.BUSINESS_TZ).date),
+      system: systemPrompt(config.COMPANY_NAME, localNow(now, config.BUSINESS_TZ).date),
       tools: toolDefinitions,
       messages: history,
     });
@@ -42,7 +44,7 @@ export async function runAgent(opts: {
     }
 
     const results: Anthropic.ToolResultBlockParam[] = calls.map((call) => {
-      const out = executeTool(call.name, call.input, { phone: userId, bookings, now });
+      const out = executeTool(call.name, call.input, { phone: userId, services, now });
       logger.info({ userId, tool: call.name, ok: out.ok }, "tool call");
       return { type: "tool_result", tool_use_id: call.id, content: JSON.stringify(out.data), is_error: !out.ok };
     });
