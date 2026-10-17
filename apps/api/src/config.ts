@@ -9,8 +9,11 @@ const schema = z.object({
   DEMO_MODE: z.enum(["true", "false"]).default("true").transform((v) => v === "true"),
   AUTO_REFUND_LIMIT_INR: z.coerce.number().default(3000),
   ADMIN_API_KEY: z.string().min(16).optional(),
+  LLM_PROVIDER: z.enum(["anthropic", "gemini", "nvidia"]).default("anthropic"),
+  LLM_MODEL: z.string().optional(), // overrides the provider's default model
   ANTHROPIC_API_KEY: z.string().optional(),
-  ANTHROPIC_MODEL: z.string().default("claude-sonnet-5-5"),
+  GOOGLE_API_KEY: z.string().optional(),
+  NVIDIA_API_KEY: z.string().optional(),
   WA_VERIFY_TOKEN: z.string().default("dev-verify-token"),
   WA_APP_SECRET: z.string().optional(),
   WA_ACCESS_TOKEN: z.string().optional(),

@@ -2,7 +2,7 @@
 
 An AI agent that lives inside WhatsApp and actually **resolves** customer complaints instead of just logging them. It answers policy questions, looks up orders, cancels unshipped orders, issues in-policy refunds on the spot, routes bigger decisions to a human, and keeps customers updated on WhatsApp.
 
-Built with **Node.js, Express, TypeScript, LangGraph + LangChain, Claude and the WhatsApp Cloud API**. New to LangChain/LangGraph? Start with [docs/LANGCHAIN-LANGGRAPH-GUIDE.md](docs/LANGCHAIN-LANGGRAPH-GUIDE.md).
+Built with **Node.js, Express, TypeScript, LangGraph + LangChain and the WhatsApp Cloud API**. The AI model is swappable: Claude, Google Gemini or NVIDIA-hosted open models. New to LangChain/LangGraph? Start with [docs/LANGCHAIN-LANGGRAPH-GUIDE.md](docs/LANGCHAIN-LANGGRAPH-GUIDE.md).
 
 ## What a conversation looks like
 
@@ -70,7 +70,19 @@ All routes need `Authorization: Bearer <ADMIN_API_KEY>`; the API is disabled unt
 - **Webhook safety:** timing-safe HMAC signature check over the raw body, fast 200 ack, message-ID dedupe, per-user rate limit.
 - **Admin safety:** constant-time key comparison, notification failures never fail the admin action.
 - **LangGraph state machine:** an agent node and a tools node with a conditional edge, a recursion limit as a step cap, per-customer memory via a checkpointer, and message trimming. A failed run resets that customer's thread so it can never be left half-finished.
-- **Testable by design:** the LLM and WhatsApp sender are injected, so everything runs in tests with fakes (42 tests, including the full graph run against a scripted fake model).
+- **Testable by design:** the LLM and WhatsApp sender are injected, so everything runs in tests with fakes (46 tests, including the full graph run against a scripted fake model).
+
+## Choosing the AI model
+
+Set `LLM_PROVIDER` in `.env`; the agent graph is identical for all of them because LangChain gives every provider the same chat-model interface.
+
+| `LLM_PROVIDER` | Key | Notes |
+| --- | --- | --- |
+| `gemini` | `GOOGLE_API_KEY` (free key from Google AI Studio) | Free tier is rate-limited; check your limits in AI Studio |
+| `nvidia` | `NVIDIA_API_KEY` (from build.nvidia.com) | Open models via an OpenAI-compatible endpoint |
+| `anthropic` | `ANTHROPIC_API_KEY` | Claude |
+
+Use `LLM_MODEL` to override the default model name. Whatever you pick **must support tool calling**, and provider model names change often, so copy the current name from the provider's docs.
 
 ## Project structure
 
@@ -89,7 +101,7 @@ apps/dashboard/   planned React support console
 
 ```bash
 cd apps/api
-cp .env.example .env        # add ANTHROPIC_API_KEY (and ADMIN_API_KEY to use /admin)
+cp .env.example .env        # set LLM_PROVIDER + its API key (and ADMIN_API_KEY to use /admin)
 npm install
 npm run chat                # talk to the agent in your terminal
 npm run dev                 # start the server on :3000
