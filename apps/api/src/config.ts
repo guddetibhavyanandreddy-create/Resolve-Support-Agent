@@ -20,4 +20,8 @@ const schema = z.object({
   WA_PHONE_NUMBER_ID: z.string().optional(),
 });
 
-export const config = schema.parse(process.env);
+// A line like ADMIN_API_KEY= in .env arrives as "" (empty text), not "missing".
+// Treat blanks as unset so optional settings stay optional.
+const env = Object.fromEntries(Object.entries(process.env).filter(([, value]) => value !== ""));
+
+export const config = schema.parse(env);
