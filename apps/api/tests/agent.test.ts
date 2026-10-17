@@ -38,6 +38,27 @@ describe("runAgent", () => {
     expect(services.tickets.listForPhone("999")).toHaveLength(0);
   });
 
+  it("resolves a refund end to end through the agent tools", async () => {
+    const llm = scripted([
+      msg([toolUse("t1", "request_refund", { order_id: "ORD-1001", reason: "Earbuds stopped working", phone: "999" })]),
+      msg([text("Your refund is approved.")]),
+    ]);
+    const { reply, services } = await run(llm);
+    expect(reply).toBe("Your refund is approved.");
+    expect(services.refunds.listForPhone("911")[0].status).toBe("approved");
+    expect(services.refunds.listForPhone("999")).toHaveLength(0);
+  });
+
+  it("returns business-rule failures to the model", async () => {
+    const llm = scripted([
+      msg([toolUse("t1", "cancel_order", { order_id: "ORD-1002", reason: "Changed my mind" })]),
+      msg([text("That order already shipped, so I can't cancel it.")]),
+    ]);
+    const { reply, services } = await run(llm);
+    expect(reply).toContain("already shipped");
+    expect(services.orders.listForPhone("911").find((o) => o.id === "ORD-1002")?.status).toBe("shipped");
+  });
+
   it("refuses tickets for orders the customer does not own", async () => {
     const services = createServices("Asia/Kolkata");
     services.orders.ensureDemoData("911", NOW);

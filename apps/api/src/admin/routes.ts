@@ -1,0 +1,103 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+import { Router, type NextFunction, type Request, type RequestHandler, type Response } from "express";
+import { z } from "zod";
+import { logger } from "../logger.js";
+import { DomainError } from "../services/errors.js";
+import type { Services } from "../services/index.js";
+import type { RefundStatus } from "../services/refunds.js";
+import type { TicketStatus } from "../services/tickets.js";
+import type { Sender } from "../whatsapp/client.js";
+
+const pid = (req: Request) => String(req.params.id);
+const sha = (v: string) => createHash("sha256").update(v).digest();
+
+/** Bearer-token auth with a constant-time comparison. Disabled (503) until ADMIN_API_KEY is configured. */
+function auth(apiKey?: string): RequestHandler {
+  return (req, res, next) => {
+    if (!apiKey) return void res.status(503).json({ error: "Admin API disabled. Set ADMIN_API_KEY." });
+    const token = (req.header("authorization") ?? "").replace(/^Bearer\s+/i, "");
+    if (!timingSafeEqual(sha(token), sha(apiKey))) return void res.status(401).json({ error: "Unauthorized" });
+    next();
+  };
+}
+
+const wrap = (fn: (req: Request, res: Response) => Promise<unknown> | unknown) => async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    await fn(req, res);
+  } catch (err) {
+    if (err instanceof DomainError) return void res.status(err.status).json({ error: err.message });
+    if (err instanceof z.ZodError) return void res.status(400).json({ error: "Invalid body", details: err.issues });
+    next(err);
+  }
+};
+
+const TICKET_STATUSES = ["open", "escalated", "resolved"] as const;
+const REFUND_STATUSES = ["approved", "pending_review", "rejected"] as const;
+
+export function createAdminRouter(deps: { services: Services; sender: Sender; apiKey?: string }) {
+  const { tickets, refunds, resolution } = deps.services;
+  const router = Router();
+  router.use(auth(deps.apiKey));
+
+  /** Tell the customer about the outcome. A failed notification never fails the admin action. */
+  async function notify(phone: string, body: string): Promise<boolean> {
+    try {
+      await deps.sender.sendText(phone, body);
+      return true;
+    } catch (err) {
+      logger.error({ err, phone }, "customer notification failed");
+      return false;
+    }
+  }
+
+  router.get("/stats", (_req, res) => {
+    const all = tickets.all();
+    const count = <T extends string>(items: T[]) => items.reduce<Record<string, number>>((m, k) => ((m[k] = (m[k] ?? 0) + 1), m), {});
+    const approved = refunds.all("approved");
+    res.json({
+      tickets: { total: all.length, byStatus: count(all.map((t) => t.status)), byCategory: count(all.map((t) => t.category)) },
+      refunds: {
+        byStatus: count(refunds.all().map((r) => r.status)),
+        refundedInr: approved.reduce((s, r) => s + r.amountInr, 0),
+        autoApproved: approved.filter((r) => r.decidedBy === "auto").length,
+        manuallyApproved: approved.filter((r) => r.decidedBy === "admin").length,
+      },
+      autoResolutionRate: all.length ? Number((all.filter((t) => t.status === "resolved" && t.events.every((e) => e.actor !== "admin")).length / all.length).toFixed(2)) : 0,
+    });
+  });
+
+  router.get("/tickets", wrap((req, res) => {
+    const status = z.enum(TICKET_STATUSES).optional().parse(req.query.status) as TicketStatus | undefined;
+    res.json(tickets.all(status));
+  }));
+
+  router.get("/tickets/:id", wrap((req, res) => void res.json(tickets.getById(pid(req)))));
+
+  router.post("/tickets/:id/resolve", wrap(async (req, res) => {
+    const { resolution: note } = z.object({ resolution: z.string().min(3).max(500) }).parse(req.body);
+    const ticket = tickets.resolveById(pid(req), note, "admin");
+    const notified = await notify(ticket.phone, `Update on ticket ${ticket.id}: ${note}`);
+    res.json({ ticket, notified });
+  }));
+
+  router.get("/refunds", wrap((req, res) => {
+    const status = z.enum(REFUND_STATUSES).optional().parse(req.query.status) as RefundStatus | undefined;
+    res.json(refunds.all(status));
+  }));
+
+  router.post("/refunds/:id/approve", wrap(async (req, res) => {
+    const { note } = z.object({ note: z.string().max(300).optional() }).parse(req.body ?? {});
+    const { refund, ticket } = resolution.approveRefund(pid(req), note);
+    const notified = await notify(refund.phone, `Good news: your refund of Rs ${refund.amountInr} for order ${refund.orderId} is approved. It reaches your payment method in 5-7 business days.`);
+    res.json({ refund, ticket, notified });
+  }));
+
+  router.post("/refunds/:id/reject", wrap(async (req, res) => {
+    const { reason } = z.object({ reason: z.string().min(3).max(300) }).parse(req.body);
+    const { refund, ticket } = resolution.rejectRefund(pid(req), reason);
+    const notified = await notify(refund.phone, `Update on your refund request for order ${refund.orderId}: we couldn't approve it. ${reason}`);
+    res.json({ refund, ticket, notified });
+  }));
+
+  return router;
+}

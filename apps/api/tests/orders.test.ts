@@ -9,12 +9,13 @@ function seeded() {
   repo.ensureDemoData("911", NOW);
   return repo;
 }
+const byName = (repo: OrderRepo, name: string) => repo.listForPhone("911").find((o) => o.items[0].name === name)!;
 
 describe("OrderRepo", () => {
   it("seeds demo orders once per customer", () => {
     const repo = seeded();
     repo.ensureDemoData("911", NOW);
-    expect(repo.listForPhone("911")).toHaveLength(3);
+    expect(repo.listForPhone("911")).toHaveLength(5);
     expect(repo.listForPhone("922")).toHaveLength(0);
   });
 
@@ -27,14 +28,20 @@ describe("OrderRepo", () => {
 
   it("applies the 7-day refund window in code", () => {
     const repo = seeded();
-    const [recent, shipped, old] = repo.listForPhone("911");
-    expect(repo.refundEligibility(recent.id, "911", NOW).eligible).toBe(true);
-    expect(repo.refundEligibility(shipped.id, "911", NOW).eligible).toBe(false);
-    expect(repo.refundEligibility(old.id, "911", NOW).eligible).toBe(false);
+    expect(repo.refundEligibility(byName(repo, "Wireless Earbuds").id, "911", NOW).eligible).toBe(true);
+    expect(repo.refundEligibility(byName(repo, "USB-C Hub").id, "911", NOW).eligible).toBe(false);
+    expect(repo.refundEligibility(byName(repo, "Mechanical Keyboard").id, "911", NOW).eligible).toBe(false);
+  });
+
+  it("cancels only orders that have not shipped", () => {
+    const repo = seeded();
+    expect(repo.cancel(byName(repo, "Yoga Mat").id, "911", NOW).status).toBe("cancelled");
+    expect(() => repo.cancel(byName(repo, "USB-C Hub").id, "911", NOW)).toThrow(DomainError);
+    expect(() => repo.cancel(byName(repo, "Yoga Mat").id, "911", NOW)).toThrow(DomainError);
   });
 
   it("computes order totals", () => {
     const repo = seeded();
-    expect(repo.listForPhone("911")[1].totalInr).toBe(1799 + 2 * 499);
+    expect(byName(repo, "USB-C Hub").totalInr).toBe(1799 + 2 * 499);
   });
 });

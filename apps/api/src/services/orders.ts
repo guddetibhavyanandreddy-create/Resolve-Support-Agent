@@ -17,6 +17,7 @@ export interface Order {
   status: OrderStatus;
   placedAt: string; // YYYY-MM-DD
   deliveredAt?: string;
+  cancelledAt?: string;
   eta?: string;
   carrier?: string;
   trackingId?: string;
@@ -56,6 +57,14 @@ export class OrderRepo {
       phone, status: "delivered", placedAt: addDays(today, -24), deliveredAt: addDays(today, -20),
       items: [{ name: "Mechanical Keyboard", qty: 1, priceInr: 4999 }],
     });
+    this.add({
+      phone, status: "delivered", placedAt: addDays(today, -5), deliveredAt: addDays(today, -2),
+      items: [{ name: "Smart Watch", qty: 1, priceInr: 5999 }],
+    });
+    this.add({
+      phone, status: "processing", placedAt: addDays(today, -1),
+      items: [{ name: "Yoga Mat", qty: 1, priceInr: 1299 }],
+    });
   }
 
   listForPhone(phone: string): Order[] {
@@ -65,7 +74,22 @@ export class OrderRepo {
   /** Same error for "missing" and "not yours" so order ids can't be probed. */
   get(id: string, phone: string): Order {
     const order = this.orders.find((o) => o.id === id.toUpperCase() && o.phone === phone);
-    if (!order) throw new DomainError(`No order ${id} found for this customer.`);
+    if (!order) throw new DomainError(`No order ${id} found for this customer.`, 404);
+    return order;
+  }
+
+  /** Only orders that have not shipped can be cancelled. */
+  cancel(id: string, phone: string, now = new Date()): Order {
+    const order = this.get(id, phone);
+    if (order.status !== "processing") {
+      throw new DomainError(
+        order.status === "cancelled"
+          ? `Order ${order.id} is already cancelled.`
+          : `Order ${order.id} is ${order.status} and can no longer be cancelled. After delivery the return and refund process applies.`,
+      );
+    }
+    order.status = "cancelled";
+    order.cancelledAt = localNow(now, this.tz).date;
     return order;
   }
 

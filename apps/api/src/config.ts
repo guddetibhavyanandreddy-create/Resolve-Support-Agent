@@ -7,6 +7,8 @@ const schema = z.object({
   BUSINESS_TZ: z.string().default("Asia/Kolkata"),
   COMPANY_NAME: z.string().default("Nimbus Store"),
   DEMO_MODE: z.enum(["true", "false"]).default("true").transform((v) => v === "true"),
+  AUTO_REFUND_LIMIT_INR: z.coerce.number().default(3000),
+  ADMIN_API_KEY: z.string().min(16).optional(),
   ANTHROPIC_API_KEY: z.string().optional(),
   ANTHROPIC_MODEL: z.string().default("claude-sonnet-5-5"),
   WA_VERIFY_TOKEN: z.string().default("dev-verify-token"),

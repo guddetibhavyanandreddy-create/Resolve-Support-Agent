@@ -12,7 +12,7 @@ if (!config.ANTHROPIC_API_KEY) {
 }
 const llm = new Anthropic({ apiKey: config.ANTHROPIC_API_KEY });
 const store = new ChatStore();
-const services = createServices(config.BUSINESS_TZ);
+const services = createServices(config.BUSINESS_TZ, config.AUTO_REFUND_LIMIT_INR);
 const rl = createInterface({ input: process.stdin, output: process.stdout });
 
 console.log(`${config.COMPANY_NAME} support assistant (Ctrl+C to quit)\n`);

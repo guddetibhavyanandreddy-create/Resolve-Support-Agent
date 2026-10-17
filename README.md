@@ -1,15 +1,17 @@
-# WhatsApp Customer Support Agent
+# ResolveAI: WhatsApp Customer Resolution Agent
 
-An AI support agent that lives inside WhatsApp. Customers message it like a person; it answers policy questions from a knowledge base, looks up orders, checks refund eligibility, opens support tickets, and hands off to a human agent when it should.
+An AI agent that lives inside WhatsApp and actually **resolves** customer complaints instead of just logging them. It answers policy questions, looks up orders, cancels unshipped orders, issues in-policy refunds on the spot, routes bigger decisions to a human, and keeps customers updated on WhatsApp.
 
 Built with **Node.js, Express, TypeScript, Claude (tool use) and the WhatsApp Cloud API**.
 
 ## What a conversation looks like
 
 > **Customer:** my earbuds stopped working, can I get a refund?
-> **Agent:** Sorry to hear that! Order ORD-1001 was delivered 3 days ago, so it's within our 7-day refund window. Want me to open a refund ticket?
+> **Agent:** Sorry about that! Order ORD-1001 was delivered 3 days ago, so it's within our 7-day window. Shall I file the refund of Rs 2,499?
 > **Customer:** yes
-> **Agent:** Done. Ticket TKT-0001 is open; our team reviews refund requests within 24 hours.
+> **Agent:** Done. Your refund is approved and will reach your payment method in 5-7 business days. Ticket TKT-0001 is closed.
+
+A Rs 5,999 smart-watch refund is different: the agent files it, tells the customer it needs team approval, and a support agent approves it through the admin API. The customer then gets a WhatsApp update.
 
 ## Architecture
 
@@ -20,11 +22,15 @@ flowchart LR
   E --> S{Signature valid?\nDuplicate?\nRate limited?}
   S -->|ok| A[Agent loop]
   A <--> L[Claude + tools]
-  A --> T[Tools - zod validated]
-  T --> O[Orders]
-  T --> K[Knowledge base]
-  T --> TK[Tickets + human handoff]
+  A --> R[Resolution service\nlimits enforced in code]
+  R --> O[Orders]
+  R --> TK[Tickets + timeline]
+  R --> RF[Refunds]
+  A --> K[Knowledge base]
   A -->|reply| M
+  AD[Support team] -->|Bearer key| ADM[Admin API]
+  ADM --> R
+  ADM -->|status update| M
 ```
 
 ## Agent tools
@@ -34,29 +40,48 @@ flowchart LR
 | `search_faq` | Policy answers from the knowledge base |
 | `list_my_orders`, `get_order` | Order status and tracking |
 | `check_refund_eligibility` | 7-day refund window, enforced in code |
-| `create_ticket` | Open a ticket (category, priority, linked order) |
-| `list_my_tickets`, `get_ticket` | Ticket status |
+| `request_refund` | Auto-approves refunds up to the limit; larger ones escalate for human approval |
+| `cancel_order` | Cancels orders that have not shipped |
+| `create_ticket` | Delivery, product, billing and other issues |
+| `list_my_tickets`, `get_ticket` | Ticket status and timeline |
 | `escalate_to_human` | Flag a ticket for a human support agent |
+
+## Admin API (support team)
+
+All routes need `Authorization: Bearer <ADMIN_API_KEY>`; the API is disabled until the key is set.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /admin/tickets?status=` | List tickets (open, escalated, resolved) |
+| `GET /admin/tickets/:id` | Ticket with full audit timeline |
+| `POST /admin/tickets/:id/resolve` | Resolve and notify the customer |
+| `GET /admin/refunds?status=` | List refunds (pending_review, approved, rejected) |
+| `POST /admin/refunds/:id/approve` / `reject` | Human decision, customer notified |
+| `GET /admin/stats` | Ticket and refund counts, refunded amount, auto-resolution rate |
 
 ## Design decisions
 
-- **The model never owns identity.** The customer's phone number comes from the WhatsApp payload, not from tool arguments, so the model cannot read or modify anyone else's orders or tickets.
-- **Policy lives in code, not the prompt.** Refund windows, duplicate-ticket blocking and open-ticket caps are enforced by services; the model gets the error back and adapts.
-- **Every tool input is validated with zod**, and the tool JSON schemas are generated from those same definitions.
+- **The model never owns identity.** The customer's phone number comes from the WhatsApp payload, not from tool arguments, so the model cannot read or change anyone else's orders, tickets or refunds.
+- **Limits live in code, not the prompt.** Refund window, auto-approval ceiling, one refund per order, ticket caps and cancellation rules are enforced by `ResolutionService`. The model gets the error back and adapts.
+- **Human-in-the-loop by design.** Anything above the auto-approval limit becomes an escalated ticket with an audit trail, and a human decision triggers a customer notification.
+- **Audit timeline** on every ticket records who did what (agent, system, admin).
+- **Every tool input is validated with zod**, and tool JSON schemas are generated from the same definitions.
 - **No existence leaks.** "Order not found" and "not your order" return the same message.
-- **Webhook safety:** timing-safe HMAC signature check over the raw body, fast 200 ack, message-ID dedupe (Meta retries), per-user rate limit.
-- **Bounded agent loop:** max 5 tool steps, history trimmed on safe boundaries, a graceful fallback, and failed LLM calls never corrupt stored history.
-- **Testable by design:** the LLM and WhatsApp sender are injected, so the loop is tested with a scripted fake model.
+- **Webhook safety:** timing-safe HMAC signature check over the raw body, fast 200 ack, message-ID dedupe, per-user rate limit.
+- **Admin safety:** constant-time key comparison, notification failures never fail the admin action.
+- **Bounded agent loop:** max 5 tool steps, safe history trimming, graceful fallback.
+- **Testable by design:** the LLM and WhatsApp sender are injected, so everything runs in tests with fakes (41 tests).
 
 ## Project structure
 
 ```
 apps/api/
   src/agent/      agent loop, tool definitions, system prompt
-  src/services/   orders, tickets, knowledge base
+  src/services/   orders, tickets, refunds, resolution rules, knowledge base
+  src/admin/      support-team API
   src/store/      history, dedupe, rate limit (in-memory, swappable)
   src/whatsapp/   webhook router, signature check, send client
-  tests/          vitest
+  tests/          vitest + supertest
 apps/dashboard/   planned React support console
 ```
 
@@ -64,11 +89,17 @@ apps/dashboard/   planned React support console
 
 ```bash
 cd apps/api
-cp .env.example .env        # add ANTHROPIC_API_KEY
+cp .env.example .env        # add ANTHROPIC_API_KEY (and ADMIN_API_KEY to use /admin)
 npm install
 npm run chat                # talk to the agent in your terminal
-npm run dev                 # start the webhook server on :3000
+npm run dev                 # start the server on :3000
 npm test
+```
+
+Try the admin API:
+
+```bash
+curl -H "Authorization: Bearer $ADMIN_API_KEY" localhost:3000/admin/stats
 ```
 
 ### Connect WhatsApp
@@ -80,13 +111,14 @@ npm test
 
 - [x] Agent loop, tools, validation, tests, CI
 - [x] WhatsApp webhook with signature check, dedupe, rate limiting
-- [x] Orders, refunds, tickets, FAQ search, human escalation
+- [x] Refunds with auto-approval limit, order cancellation, human escalation
+- [x] Ticket audit timeline, admin API, customer notifications, stats
 - [ ] Postgres (Prisma) replacing the in-memory stores
-- [ ] BullMQ queue + ticket status notifications via template messages
-- [ ] React support console (tickets, escalations, conversation traces)
+- [ ] BullMQ queue, retries and template messages for notifications outside the 24h window
+- [ ] React support console on top of the admin API
 - [ ] Embedding-based FAQ search
 - [ ] Deployment + demo video
 
 ## Notes
 
-Demo mode seeds sample orders for each new number; connect a real order system for production. Replies within 24h of a customer's message are free-form; messages you initiate (notifications) require pre-approved templates. Check Meta's current pricing before quoting costs.
+Demo mode seeds sample orders for each new number; connect a real order system for production. Free-form replies work within 24h of a customer's last message; notifications outside that window need pre-approved templates. Check Meta's current pricing before quoting costs.

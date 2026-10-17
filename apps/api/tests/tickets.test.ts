@@ -36,4 +36,20 @@ describe("TicketRepo", () => {
     expect(repo.escalate(t.id, "911", "customer asked for a person").status).toBe("escalated");
     expect(() => repo.escalate(t.id, "911", "again please")).toThrow(DomainError);
   });
+
+  it("keeps an audit timeline", () => {
+    const repo = new TicketRepo();
+    const t = repo.create(base);
+    repo.escalate(t.id, "911", "customer asked for a person");
+    repo.resolveById(t.id, "Handled by phone", "admin");
+    expect(repo.getById(t.id).events.map((e) => e.actor)).toEqual(["agent", "agent", "admin"]);
+    expect(repo.getById(t.id).status).toBe("resolved");
+  });
+
+  it("does not resolve twice", () => {
+    const repo = new TicketRepo();
+    const t = repo.create(base);
+    repo.resolveById(t.id, "Done", "admin");
+    expect(() => repo.resolveById(t.id, "Again", "admin")).toThrow(DomainError);
+  });
 });

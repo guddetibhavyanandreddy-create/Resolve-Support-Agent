@@ -12,6 +12,8 @@ const schemas = {
   list_my_orders: z.object({}),
   get_order: z.object({ order_id: orderId }),
   check_refund_eligibility: z.object({ order_id: orderId }),
+  cancel_order: z.object({ order_id: orderId, reason: z.string().min(3).max(300) }),
+  request_refund: z.object({ order_id: orderId, reason: z.string().min(5).max(500).describe("Why the customer wants a refund") }),
   create_ticket: z.object({
     category: z.enum(CATEGORIES),
     priority: z.enum(PRIORITIES).default("normal"),
@@ -31,7 +33,9 @@ const descriptions: Record<ToolName, string> = {
   list_my_orders: "List the current customer's orders with status.",
   get_order: "Get full details of one of the customer's orders, including tracking.",
   check_refund_eligibility: "Check whether an order is eligible for a refund under policy.",
-  create_ticket: "Open a support ticket for the current customer. Only after the customer confirmed the issue.",
+  cancel_order: "Cancel an order that has not shipped yet. Only after the customer confirmed.",
+  request_refund: "File a refund for a delivered order. Auto-approves small in-policy refunds; larger ones go to a human. Only after the customer confirmed.",
+  create_ticket: "Open a support ticket for issues that are not a refund or cancellation (delivery, product, billing, other). Only after the customer confirmed the issue.",
   list_my_tickets: "List the current customer's tickets and their status.",
   get_ticket: "Get the status of one of the customer's tickets.",
   escalate_to_human: "Hand the ticket to a human support agent.",
@@ -71,6 +75,14 @@ export function executeTool(name: string, rawInput: unknown, ctx: ToolContext): 
         return { ok: true, data: orders.get(input.order_id, phone) };
       case "check_refund_eligibility":
         return { ok: true, data: orders.refundEligibility(input.order_id, phone, ctx.now) };
+      case "cancel_order": {
+        const { order, ticket } = ctx.services.resolution.cancelOrder(phone, input.order_id, input.reason, ctx.now);
+        return { ok: true, data: { orderId: order.id, status: order.status, ticketId: ticket.id } };
+      }
+      case "request_refund": {
+        const { refund, ticket, message } = ctx.services.resolution.requestRefund(phone, input.order_id, input.reason, ctx.now);
+        return { ok: true, data: { refundId: refund.id, refundStatus: refund.status, amountInr: refund.amountInr, ticketId: ticket.id, ticketStatus: ticket.status, message } };
+      }
       case "create_ticket": {
         if (input.order_id) orders.get(input.order_id, phone); // ownership check
         return {
