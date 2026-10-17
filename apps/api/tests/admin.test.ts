@@ -1,50 +1,63 @@
 import express from "express";
 import request from "supertest";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createAdminRouter } from "../src/admin/routes.js";
-import { createServices } from "../src/services/index.js";
+import type { Db } from "../src/db/client.js";
+import { createServices, type Services } from "../src/services/index.js";
+import { createTestDb, resetDb } from "./helpers/testDb.js";
 
 const NOW = new Date("2026-10-16T05:00:00Z");
 const KEY = "test-admin-key-1234567";
+const auth = { Authorization: `Bearer ${KEY}` };
 
-function build(apiKey: string | null = KEY) {
-  const services = createServices("Asia/Kolkata", 3000);
-  services.orders.ensureDemoData("911", NOW);
-  const sent: { to: string; body: string }[] = [];
+let db: Db;
+let services: Services;
+let sent: { to: string; body: string }[];
+
+beforeAll(async () => {
+  db = await createTestDb();
+  services = createServices(db, "Asia/Kolkata", 3000);
+});
+beforeEach(async () => {
+  await resetDb(db);
+  await services.orders.ensureDemoData("911", NOW);
+  sent = [];
+});
+afterAll(() => db.close());
+
+function appWith(apiKey: string | undefined = KEY) {
   const sender = { sendText: async (to: string, body: string) => void sent.push({ to, body }) };
   const app = express();
   app.use(express.json());
-  app.use("/admin", createAdminRouter({ services, sender, apiKey: apiKey ?? undefined }));
-  const orderId = (name: string) => services.orders.listForPhone("911").find((o) => o.items[0].name === name)!.id;
-  return { app, services, sent, orderId };
+  app.use("/admin", createAdminRouter({ services, sender, apiKey }));
+  return app;
 }
-const auth = { Authorization: `Bearer ${KEY}` };
+const orderId = async (name: string) => (await services.orders.listForPhone("911")).find((o) => o.items[0].name === name)!.id;
 
 describe("admin API", () => {
   it("is disabled until a key is configured", async () => {
-    const { app } = build(null);
+    const app = express();
+    app.use("/admin", createAdminRouter({ services, sender: { sendText: async () => {} } }));
     await request(app).get("/admin/tickets").set(auth).expect(503);
   });
 
   it("rejects missing or wrong keys", async () => {
-    const { app } = build();
+    const app = appWith();
     await request(app).get("/admin/tickets").expect(401);
     await request(app).get("/admin/tickets").set("Authorization", "Bearer wrong").expect(401);
   });
 
   it("lists tickets and filters by status", async () => {
-    const { app, services, orderId } = build();
-    services.resolution.requestRefund("911", orderId("Smart Watch"), "Screen is cracked", NOW);
-    const all = await request(app).get("/admin/tickets").set(auth).expect(200);
-    expect(all.body).toHaveLength(1);
-    const escalated = await request(app).get("/admin/tickets?status=escalated").set(auth).expect(200);
-    expect(escalated.body).toHaveLength(1);
+    await services.resolution.requestRefund("911", await orderId("Smart Watch"), "Screen is cracked", NOW);
+    const app = appWith();
+    expect((await request(app).get("/admin/tickets").set(auth).expect(200)).body).toHaveLength(1);
+    expect((await request(app).get("/admin/tickets?status=escalated").set(auth).expect(200)).body).toHaveLength(1);
     await request(app).get("/admin/tickets?status=bogus").set(auth).expect(400);
   });
 
   it("resolves a ticket and notifies the customer on WhatsApp", async () => {
-    const { app, services, sent } = build();
-    const t = services.tickets.create({ phone: "911", category: "delivery", priority: "normal", subject: "Late parcel", description: "Not arrived yet" });
+    const t = await services.tickets.create({ phone: "911", category: "delivery", priority: "normal", subject: "Late parcel", description: "Not arrived yet" });
+    const app = appWith();
     const res = await request(app).post(`/admin/tickets/${t.id}/resolve`).set(auth).send({ resolution: "Parcel re-dispatched" }).expect(200);
     expect(res.body.ticket.status).toBe("resolved");
     expect(res.body.notified).toBe(true);
@@ -55,8 +68,8 @@ describe("admin API", () => {
   });
 
   it("approves a pending refund once and notifies the customer", async () => {
-    const { app, services, sent, orderId } = build();
-    const { refund } = services.resolution.requestRefund("911", orderId("Smart Watch"), "Screen is cracked", NOW);
+    const { refund } = await services.resolution.requestRefund("911", await orderId("Smart Watch"), "Screen is cracked", NOW);
+    const app = appWith();
     const res = await request(app).post(`/admin/refunds/${refund.id}/approve`).set(auth).send({}).expect(200);
     expect(res.body.refund.status).toBe("approved");
     expect(res.body.ticket.status).toBe("resolved");
@@ -65,18 +78,17 @@ describe("admin API", () => {
   });
 
   it("rejects a refund with a reason", async () => {
-    const { app, services, sent, orderId } = build();
-    const { refund } = services.resolution.requestRefund("911", orderId("Smart Watch"), "Screen is cracked", NOW);
+    const { refund } = await services.resolution.requestRefund("911", await orderId("Smart Watch"), "Screen is cracked", NOW);
+    const app = appWith();
     await request(app).post(`/admin/refunds/${refund.id}/reject`).set(auth).send({}).expect(400);
     await request(app).post(`/admin/refunds/${refund.id}/reject`).set(auth).send({ reason: "Damage is not covered" }).expect(200);
     expect(sent[0].body).toContain("couldn't approve");
   });
 
   it("reports stats", async () => {
-    const { app, services, orderId } = build();
-    services.resolution.requestRefund("911", orderId("Wireless Earbuds"), "Stopped working", NOW);
-    services.resolution.requestRefund("911", orderId("Smart Watch"), "Screen is cracked", NOW);
-    const { body } = await request(app).get("/admin/stats").set(auth).expect(200);
+    await services.resolution.requestRefund("911", await orderId("Wireless Earbuds"), "Stopped working", NOW);
+    await services.resolution.requestRefund("911", await orderId("Smart Watch"), "Screen is cracked", NOW);
+    const { body } = await request(appWith()).get("/admin/stats").set(auth).expect(200);
     expect(body.tickets.total).toBe(2);
     expect(body.refunds.autoApproved).toBe(1);
     expect(body.refunds.refundedInr).toBe(2499);

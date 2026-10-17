@@ -3,6 +3,8 @@ import { createSupportAgent } from "./agent/graph.js";
 import { keyNameFor } from "./agent/model.js";
 import { hasLlmKey, modelFromConfig } from "./agent/modelFromConfig.js";
 import { config } from "./config.js";
+import { connectDb, createCheckpointer } from "./db/connect.js";
+import { runMigrations } from "./db/migrate.js";
 import { logger } from "./logger.js";
 import { createServices } from "./services/index.js";
 import { ChatStore } from "./store/chatStore.js";
@@ -11,15 +13,25 @@ import { WhatsAppClient } from "./whatsapp/client.js";
 if (!hasLlmKey()) logger.warn(`${keyNameFor(config.LLM_PROVIDER)} is not set; the agent will fail until you add it to .env`);
 if (!config.ADMIN_API_KEY) logger.warn("ADMIN_API_KEY is not set; /admin endpoints are disabled");
 
-const services = createServices(config.BUSINESS_TZ, config.AUTO_REFUND_LIMIT_INR);
-const model = modelFromConfig();
+const db = connectDb();
+const applied = await runMigrations(db); // creates or updates tables on startup
+if (applied.length) logger.info({ applied }, "database migrated");
+
+const services = createServices(db, config.BUSINESS_TZ, config.AUTO_REFUND_LIMIT_INR);
+const checkpointer = await createCheckpointer(db);
 
 const app = createApp({
-  agent: createSupportAgent({ model, services }),
+  agent: createSupportAgent({ model: modelFromConfig(), services, checkpointer }),
   store: new ChatStore(),
   services,
   sender: new WhatsAppClient(),
   adminApiKey: config.ADMIN_API_KEY,
 });
 
-app.listen(config.PORT, () => logger.info(`API running on port ${config.PORT} using ${config.LLM_PROVIDER}`));
+const server = app.listen(config.PORT, () => logger.info(`API running on port ${config.PORT} using ${config.LLM_PROVIDER} + Postgres`));
+
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => {
+    server.close(() => void db.close().then(() => process.exit(0)));
+  });
+}

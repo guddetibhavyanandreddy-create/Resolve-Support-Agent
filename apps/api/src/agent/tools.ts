@@ -49,13 +49,13 @@ export interface ToolContext {
 }
 
 /** Runs a tool. Validation and business-rule errors are returned to the model, not thrown. */
-export function executeTool(name: string, rawInput: unknown, ctx: ToolContext): { ok: boolean; data: unknown } {
+export async function executeTool(name: string, rawInput: unknown, ctx: ToolContext): Promise<{ ok: boolean; data: unknown }> {
   if (!(name in schemas)) return { ok: false, data: `Unknown tool ${name}` };
   const tool = name as ToolName;
   const parsed = schemas[tool].safeParse(rawInput);
   if (!parsed.success) return { ok: false, data: `Invalid input: ${parsed.error.message}` };
 
-  const { orders, tickets, kb } = ctx.services;
+  const { orders, tickets, kb, resolution } = ctx.services;
   const phone = ctx.phone;
   const input = parsed.data as any;
 
@@ -66,35 +66,35 @@ export function executeTool(name: string, rawInput: unknown, ctx: ToolContext): 
         return { ok: true, data: results.length ? results : "No matching article. Offer to create a ticket." };
       }
       case "list_my_orders":
-        return { ok: true, data: orders.listForPhone(phone) };
+        return { ok: true, data: await orders.listForPhone(phone) };
       case "get_order":
-        return { ok: true, data: orders.get(input.order_id, phone) };
+        return { ok: true, data: await orders.get(input.order_id, phone) };
       case "check_refund_eligibility":
-        return { ok: true, data: orders.refundEligibility(input.order_id, phone, ctx.now) };
+        return { ok: true, data: await orders.refundEligibility(input.order_id, phone, ctx.now) };
       case "cancel_order": {
-        const { order, ticket } = ctx.services.resolution.cancelOrder(phone, input.order_id, input.reason, ctx.now);
+        const { order, ticket } = await resolution.cancelOrder(phone, input.order_id, input.reason, ctx.now);
         return { ok: true, data: { orderId: order.id, status: order.status, ticketId: ticket.id } };
       }
       case "request_refund": {
-        const { refund, ticket, message } = ctx.services.resolution.requestRefund(phone, input.order_id, input.reason, ctx.now);
+        const { refund, ticket, message } = await resolution.requestRefund(phone, input.order_id, input.reason, ctx.now);
         return { ok: true, data: { refundId: refund.id, refundStatus: refund.status, amountInr: refund.amountInr, ticketId: ticket.id, ticketStatus: ticket.status, message } };
       }
       case "create_ticket": {
-        if (input.order_id) orders.get(input.order_id, phone); // ownership check
+        if (input.order_id) await orders.get(input.order_id, phone); // ownership check
         return {
           ok: true,
-          data: tickets.create(
+          data: await tickets.create(
             { phone, category: input.category, priority: input.priority, subject: input.subject, description: input.description, orderId: input.order_id?.toUpperCase() },
             ctx.now,
           ),
         };
       }
       case "list_my_tickets":
-        return { ok: true, data: tickets.listForPhone(phone) };
+        return { ok: true, data: await tickets.listForPhone(phone) };
       case "get_ticket":
-        return { ok: true, data: tickets.get(input.ticket_id, phone) };
+        return { ok: true, data: await tickets.get(input.ticket_id, phone) };
       case "escalate_to_human":
-        return { ok: true, data: tickets.escalate(input.ticket_id, phone, input.reason) };
+        return { ok: true, data: await tickets.escalate(input.ticket_id, phone, input.reason, ctx.now) };
     }
   } catch (err) {
     if (err instanceof DomainError) return { ok: false, data: err.message };
@@ -113,7 +113,7 @@ export function createLangChainTools(services: Services) {
       async (input: unknown, config?: RunnableConfig) => {
         const { phone, now } = (config?.configurable ?? {}) as { phone?: string; now?: string };
         if (!phone) throw new Error("Missing customer phone in config.configurable");
-        const out = executeTool(name, input, { phone, services, now: now ? new Date(now) : new Date() });
+        const out = await executeTool(name, input, { phone, services, now: now ? new Date(now) : new Date() });
         return out.ok ? JSON.stringify(out.data) : `Error: ${String(out.data)}`;
       },
       { name, description: descriptions[name], schema: schemas[name] as any },

@@ -1,3 +1,4 @@
+import type { Db } from "../db/client.js";
 import { KnowledgeBase } from "./knowledge.js";
 import { OrderRepo } from "./orders.js";
 import { RefundRepo } from "./refunds.js";
@@ -12,9 +13,9 @@ export interface Services {
   kb: KnowledgeBase;
 }
 
-export function createServices(tz: string, autoRefundLimitInr?: number): Services {
-  const orders = new OrderRepo(tz);
-  const tickets = new TicketRepo();
-  const refunds = new RefundRepo();
-  return { orders, tickets, refunds, resolution: new ResolutionService(orders, tickets, refunds, autoRefundLimitInr), kb: new KnowledgeBase() };
+export function createServices(db: Db, tz: string, autoRefundLimitInr?: number): Services {
+  const orders = new OrderRepo(db, tz);
+  const tickets = new TicketRepo(db);
+  const refunds = new RefundRepo(db);
+  return { orders, tickets, refunds, resolution: new ResolutionService(db, orders, tickets, refunds, autoRefundLimitInr), kb: new KnowledgeBase() };
 }

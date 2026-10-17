@@ -50,51 +50,52 @@ export function createAdminRouter(deps: { services: Services; sender: Sender; ap
     }
   }
 
-  router.get("/stats", (_req, res) => {
-    const all = tickets.all();
+  router.get("/stats", wrap(async (_req, res) => {
+    const all = await tickets.all();
     const count = <T extends string>(items: T[]) => items.reduce<Record<string, number>>((m, k) => ((m[k] = (m[k] ?? 0) + 1), m), {});
-    const approved = refunds.all("approved");
+    const approved = await refunds.all("approved");
+    const allRefunds = await refunds.all();
     res.json({
       tickets: { total: all.length, byStatus: count(all.map((t) => t.status)), byCategory: count(all.map((t) => t.category)) },
       refunds: {
-        byStatus: count(refunds.all().map((r) => r.status)),
+        byStatus: count(allRefunds.map((r) => r.status)),
         refundedInr: approved.reduce((s, r) => s + r.amountInr, 0),
         autoApproved: approved.filter((r) => r.decidedBy === "auto").length,
         manuallyApproved: approved.filter((r) => r.decidedBy === "admin").length,
       },
       autoResolutionRate: all.length ? Number((all.filter((t) => t.status === "resolved" && t.events.every((e) => e.actor !== "admin")).length / all.length).toFixed(2)) : 0,
     });
-  });
-
-  router.get("/tickets", wrap((req, res) => {
-    const status = z.enum(TICKET_STATUSES).optional().parse(req.query.status) as TicketStatus | undefined;
-    res.json(tickets.all(status));
   }));
 
-  router.get("/tickets/:id", wrap((req, res) => void res.json(tickets.getById(pid(req)))));
+  router.get("/tickets", wrap(async (req, res) => {
+    const status = z.enum(TICKET_STATUSES).optional().parse(req.query.status) as TicketStatus | undefined;
+    res.json(await tickets.all(status));
+  }));
+
+  router.get("/tickets/:id", wrap(async (req, res) => void res.json(await tickets.getById(pid(req)))));
 
   router.post("/tickets/:id/resolve", wrap(async (req, res) => {
     const { resolution: note } = z.object({ resolution: z.string().min(3).max(500) }).parse(req.body);
-    const ticket = tickets.resolveById(pid(req), note, "admin");
+    const ticket = await tickets.resolveById(pid(req), note, "admin");
     const notified = await notify(ticket.phone, `Update on ticket ${ticket.id}: ${note}`);
     res.json({ ticket, notified });
   }));
 
-  router.get("/refunds", wrap((req, res) => {
+  router.get("/refunds", wrap(async (req, res) => {
     const status = z.enum(REFUND_STATUSES).optional().parse(req.query.status) as RefundStatus | undefined;
-    res.json(refunds.all(status));
+    res.json(await refunds.all(status));
   }));
 
   router.post("/refunds/:id/approve", wrap(async (req, res) => {
     const { note } = z.object({ note: z.string().max(300).optional() }).parse(req.body ?? {});
-    const { refund, ticket } = resolution.approveRefund(pid(req), note);
+    const { refund, ticket } = await resolution.approveRefund(pid(req), note);
     const notified = await notify(refund.phone, `Good news: your refund of Rs ${refund.amountInr} for order ${refund.orderId} is approved. It reaches your payment method in 5-7 business days.`);
     res.json({ refund, ticket, notified });
   }));
 
   router.post("/refunds/:id/reject", wrap(async (req, res) => {
     const { reason } = z.object({ reason: z.string().min(3).max(300) }).parse(req.body);
-    const { refund, ticket } = resolution.rejectRefund(pid(req), reason);
+    const { refund, ticket } = await resolution.rejectRefund(pid(req), reason);
     const notified = await notify(refund.phone, `Update on your refund request for order ${refund.orderId}: we couldn't approve it. ${reason}`);
     res.json({ refund, ticket, notified });
   }));

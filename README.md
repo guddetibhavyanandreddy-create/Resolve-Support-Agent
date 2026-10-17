@@ -2,7 +2,7 @@
 
 An AI agent that lives inside WhatsApp and actually **resolves** customer complaints instead of just logging them. It answers policy questions, looks up orders, cancels unshipped orders, issues in-policy refunds on the spot, routes bigger decisions to a human, and keeps customers updated on WhatsApp.
 
-Built with **Node.js, Express, TypeScript, LangGraph + LangChain and the WhatsApp Cloud API**. The AI model is swappable: Claude, Google Gemini or NVIDIA-hosted open models. New to LangChain/LangGraph? Start with [docs/LANGCHAIN-LANGGRAPH-GUIDE.md](docs/LANGCHAIN-LANGGRAPH-GUIDE.md).
+Built with **Node.js, Express, TypeScript, LangGraph + LangChain, Postgres (Supabase) and the WhatsApp Cloud API**. The AI model is swappable: Claude, Google Gemini or NVIDIA-hosted open models. New to LangChain/LangGraph? Start with [docs/LANGCHAIN-LANGGRAPH-GUIDE.md](docs/LANGCHAIN-LANGGRAPH-GUIDE.md).
 
 ## What a conversation looks like
 
@@ -23,9 +23,8 @@ flowchart LR
   S -->|ok| G[LangGraph agent\nagent node and tools node]
   G <--> L[Claude]
   G --> R[Resolution service\nlimits enforced in code]
-  R --> O[Orders]
-  R --> TK[Tickets + timeline]
-  R --> RF[Refunds]
+  R --> DB[(Postgres on Supabase\norders, tickets, refunds)]
+  G -.->|conversation memory| DB
   G --> K[Knowledge base]
   G -->|reply| M
   AD[Support team] -->|Bearer key| ADM[Admin API]
@@ -64,13 +63,14 @@ All routes need `Authorization: Bearer <ADMIN_API_KEY>`; the API is disabled unt
 - **The model never owns identity.** The customer's phone number comes from the WhatsApp payload, not from tool arguments, so the model cannot read or change anyone else's orders, tickets or refunds.
 - **Limits live in code, not the prompt.** Refund window, auto-approval ceiling, one refund per order, ticket caps and cancellation rules are enforced by `ResolutionService`. The model gets the error back and adapts.
 - **Human-in-the-loop by design.** Anything above the auto-approval limit becomes an escalated ticket with an audit trail, and a human decision triggers a customer notification.
+- **Postgres with real guarantees:** every resolution runs in a transaction, partial unique indexes make the database itself refuse duplicate refunds even under a race, and Row Level Security keeps Supabase's public API from reading any table. Conversation memory lives in a separate `langgraph` schema. See [docs/DATABASE.md](docs/DATABASE.md).
 - **Audit timeline** on every ticket records who did what (agent, system, admin).
 - **Every tool input is validated with zod**, and tool JSON schemas are generated from the same definitions.
 - **No existence leaks.** "Order not found" and "not your order" return the same message.
 - **Webhook safety:** timing-safe HMAC signature check over the raw body, fast 200 ack, message-ID dedupe, per-user rate limit.
 - **Admin safety:** constant-time key comparison, notification failures never fail the admin action.
 - **LangGraph state machine:** an agent node and a tools node with a conditional edge, a recursion limit as a step cap, per-customer memory via a checkpointer, and message trimming. A failed run resets that customer's thread so it can never be left half-finished.
-- **Testable by design:** the LLM and WhatsApp sender are injected, so everything runs in tests with fakes (46 tests, including the full graph run against a scripted fake model).
+- **Testable by design:** the LLM and WhatsApp sender are injected, so everything runs in tests with fakes (52 tests against a real Postgres engine, including the full graph run with a scripted fake model).
 
 ## Choosing the AI model
 
@@ -91,7 +91,9 @@ apps/api/
   src/agent/      LangGraph agent (graph.ts), tools, system prompt
   src/services/   orders, tickets, refunds, resolution rules, knowledge base
   src/admin/      support-team API
-  src/store/      history, dedupe, rate limit (in-memory, swappable)
+  src/db/         Postgres connection, migrations, LangGraph memory
+  src/store/      webhook dedupe and rate limit (in-memory)
+  migrations/     SQL schema, applied automatically on startup
   src/whatsapp/   webhook router, signature check, send client
   tests/          vitest + supertest
 apps/dashboard/   planned React support console
@@ -101,8 +103,9 @@ apps/dashboard/   planned React support console
 
 ```bash
 cd apps/api
-cp .env.example .env        # set LLM_PROVIDER + its API key (and ADMIN_API_KEY to use /admin)
+cp .env.example .env        # set DATABASE_URL (Supabase), LLM_PROVIDER + its key, ADMIN_API_KEY for /admin
 npm install
+npm run migrate             # optional: create/update tables (also runs on startup)
 npm run chat                # talk to the agent in your terminal
 npm run dev                 # start the server on :3000
 npm test
@@ -126,7 +129,7 @@ curl -H "Authorization: Bearer $ADMIN_API_KEY" localhost:3000/admin/stats
 - [x] Refunds with auto-approval limit, order cancellation, human escalation
 - [x] Ticket audit timeline, admin API, customer notifications, stats
 - [x] Agent rebuilt on LangGraph + LangChain
-- [ ] Postgres (Prisma) for tickets/orders and a Postgres checkpointer for conversations
+- [x] Postgres on Supabase: tables, migrations, transactions, RLS, persistent conversation memory
 - [ ] LangGraph `interrupt()` for in-graph human approval of large refunds
 - [ ] LangSmith tracing
 - [ ] BullMQ queue, retries and template messages for notifications outside the 24h window
