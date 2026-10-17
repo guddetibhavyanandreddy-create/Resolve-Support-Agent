@@ -1,87 +1,108 @@
-import type Anthropic from "@anthropic-ai/sdk";
+import { AIMessage, type BaseMessage } from "@langchain/core/messages";
+import { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import type { ChatResult } from "@langchain/core/outputs";
 import { describe, expect, it } from "vitest";
-import { runAgent, FALLBACK_REPLY, type LLM } from "../src/agent/agent.js";
+import { FALLBACK_REPLY, createSupportAgent } from "../src/agent/graph.js";
 import { createServices } from "../src/services/index.js";
-import { ChatStore } from "../src/store/chatStore.js";
 
 const NOW = new Date("2026-10-16T05:00:00Z");
-const msg = (content: Anthropic.ContentBlock[]) => ({ content }) as Anthropic.Message;
-const text = (t: string) => ({ type: "text", text: t, citations: null }) as Anthropic.TextBlock;
-const toolUse = (id: string, name: string, input: object) =>
-  ({ type: "tool_use", id, name, input }) as Anthropic.ToolUseBlock;
 
-function scripted(responses: Anthropic.Message[]): LLM {
-  let i = 0;
-  return { messages: { create: async () => responses[i++] ?? responses[responses.length - 1] } };
+/** A fake chat model that replays scripted replies, so the whole graph runs offline. */
+class ScriptedModel extends BaseChatModel {
+  calls: BaseMessage[][] = [];
+  private i = 0;
+  constructor(private script: AIMessage[]) {
+    super({});
+  }
+  _llmType() {
+    return "scripted";
+  }
+  bindTools(): any {
+    return this;
+  }
+  async _generate(messages: BaseMessage[]): Promise<ChatResult> {
+    this.calls.push(messages);
+    const message = this.script[Math.min(this.i++, this.script.length - 1)];
+    return { generations: [{ message, text: typeof message.content === "string" ? message.content : "" }] };
+  }
 }
 
-const run = (llm: LLM, services = createServices("Asia/Kolkata"), userId = "911") =>
-  runAgent({ userId, text: "hi", llm, store: new ChatStore(), services, now: NOW }).then((reply) => ({ reply, services }));
+const say = (text: string) => new AIMessage(text);
+const callTool = (name: string, args: Record<string, unknown>, id = "t1") =>
+  new AIMessage({ content: "", tool_calls: [{ id, name, args, type: "tool_call" }] });
 
-describe("runAgent", () => {
-  it("runs tools and returns the final text", async () => {
-    const llm = scripted([
-      msg([toolUse("t1", "check_refund_eligibility", { order_id: "ORD-1001" })]),
-      msg([text("Yes, that order is eligible.")]),
-    ]);
-    const { reply } = await run(llm);
-    expect(reply).toBe("Yes, that order is eligible.");
+function setup(script: AIMessage[], userId = "911") {
+  const services = createServices("Asia/Kolkata", 3000);
+  const model = new ScriptedModel(script);
+  const agent = createSupportAgent({ model, services });
+  return { services, model, ask: (text: string, uid = userId) => agent.reply(uid, text, NOW), agent };
+}
+
+describe("support agent (LangGraph)", () => {
+  it("runs a tool and returns the final text", async () => {
+    const { ask, model } = setup([callTool("check_refund_eligibility", { order_id: "ORD-1001" }), say("Yes, that order is eligible.")]);
+    expect(await ask("can I get a refund?")).toBe("Yes, that order is eligible.");
+    const toolResult = model.calls[1].find((m) => m.getType() === "tool");
+    expect(String(toolResult?.content)).toContain("eligible");
   });
 
-  it("creates tickets for the WhatsApp sender, never a phone supplied by the model", async () => {
-    const llm = scripted([
-      msg([toolUse("t1", "create_ticket", { category: "refund", subject: "Refund request", description: "Earbuds are faulty", order_id: "ORD-1001", phone: "999" })]),
-      msg([text("Ticket created.")]),
+  it("resolves a refund for the WhatsApp sender, never a phone supplied by the model", async () => {
+    const { ask, services } = setup([
+      callTool("request_refund", { order_id: "ORD-1001", reason: "Earbuds stopped working", phone: "999" }),
+      say("Your refund is approved."),
     ]);
-    const { services } = await run(llm);
-    expect(services.tickets.listForPhone("911")).toHaveLength(1);
-    expect(services.tickets.listForPhone("999")).toHaveLength(0);
-  });
-
-  it("resolves a refund end to end through the agent tools", async () => {
-    const llm = scripted([
-      msg([toolUse("t1", "request_refund", { order_id: "ORD-1001", reason: "Earbuds stopped working", phone: "999" })]),
-      msg([text("Your refund is approved.")]),
-    ]);
-    const { reply, services } = await run(llm);
-    expect(reply).toBe("Your refund is approved.");
+    expect(await ask("refund please")).toBe("Your refund is approved.");
     expect(services.refunds.listForPhone("911")[0].status).toBe("approved");
     expect(services.refunds.listForPhone("999")).toHaveLength(0);
   });
 
   it("returns business-rule failures to the model", async () => {
-    const llm = scripted([
-      msg([toolUse("t1", "cancel_order", { order_id: "ORD-1002", reason: "Changed my mind" })]),
-      msg([text("That order already shipped, so I can't cancel it.")]),
+    const { ask, services, model } = setup([
+      callTool("cancel_order", { order_id: "ORD-1002", reason: "Changed my mind" }),
+      say("That order already shipped, so I can't cancel it."),
     ]);
-    const { reply, services } = await run(llm);
-    expect(reply).toContain("already shipped");
+    expect(await ask("cancel my order")).toContain("already shipped");
+    expect(String(model.calls[1].find((m) => m.getType() === "tool")?.content)).toContain("Error:");
     expect(services.orders.listForPhone("911").find((o) => o.id === "ORD-1002")?.status).toBe("shipped");
   });
 
-  it("refuses tickets for orders the customer does not own", async () => {
-    const services = createServices("Asia/Kolkata");
-    services.orders.ensureDemoData("911", NOW);
-    const llm = scripted([
-      msg([toolUse("t1", "create_ticket", { category: "refund", subject: "Refund request", description: "Not my order", order_id: "ORD-1001" })]),
-      msg([text("I can't find that order.")]),
+  it("feeds invalid tool input back to the model instead of crashing", async () => {
+    const { ask, services } = setup([
+      callTool("create_ticket", { category: "nonsense", subject: "x", description: "y" }),
+      say("Could you tell me more about the issue?"),
     ]);
-    await run(llm, services, "922");
-    expect(services.tickets.listForPhone("922")).toHaveLength(0);
-  });
-
-  it("feeds validation errors back to the model instead of crashing", async () => {
-    const llm = scripted([
-      msg([toolUse("t1", "create_ticket", { category: "nonsense", subject: "x", description: "y" })]),
-      msg([text("Could you tell me more about the issue?")]),
-    ]);
-    const { reply, services } = await run(llm);
-    expect(reply).toBe("Could you tell me more about the issue?");
+    expect(await ask("something is wrong")).toBe("Could you tell me more about the issue?");
     expect(services.tickets.listForPhone("911")).toHaveLength(0);
   });
 
-  it("stops looping after the step cap", async () => {
-    const { reply } = await run(scripted([msg([toolUse("t1", "list_my_orders", {})])]));
-    expect(reply).toBe(FALLBACK_REPLY);
+  it("will not touch another customer's order", async () => {
+    const { ask, services } = setup([
+      callTool("request_refund", { order_id: "ORD-1001", reason: "Not my order but try" }),
+      say("I can't find that order."),
+    ], "922");
+    services.orders.ensureDemoData("911", NOW); // ORD-1001 belongs to 911, so 922 must not be able to refund it
+    await ask("refund ORD-1001");
+    expect(services.refunds.listForPhone("922")).toHaveLength(0);
+  });
+
+  it("remembers the conversation per customer", async () => {
+    const { ask, model } = setup([say("Hello!"), say("Still here.")]);
+    await ask("hi");
+    await ask("anyone there?");
+    const secondCall = model.calls[1];
+    expect(secondCall.filter((m) => m.getType() === "human")).toHaveLength(2);
+  });
+
+  it("keeps customers' conversations separate", async () => {
+    const { ask, model } = setup([say("Hi A"), say("Hi B")]);
+    await ask("I am A", "911");
+    await ask("I am B", "922");
+    expect(model.calls[1].filter((m) => m.getType() === "human")).toHaveLength(1);
+  });
+
+  it("stops looping after the step cap and recovers on the next message", async () => {
+    const { ask } = setup([callTool("list_my_orders", {})]);
+    expect(await ask("hello")).toBe(FALLBACK_REPLY);
+    expect(await ask("hello again")).toBe(FALLBACK_REPLY); // thread was reset, no crash
   });
 });

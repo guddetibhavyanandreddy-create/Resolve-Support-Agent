@@ -1,5 +1,6 @@
 import { z } from "zod";
-import type Anthropic from "@anthropic-ai/sdk";
+import { tool } from "@langchain/core/tools";
+import type { RunnableConfig } from "@langchain/core/runnables";
 import { DomainError } from "../services/errors.js";
 import type { Services } from "../services/index.js";
 import { CATEGORIES, PRIORITIES } from "../services/tickets.js";
@@ -7,7 +8,7 @@ import { CATEGORIES, PRIORITIES } from "../services/tickets.js";
 const orderId = z.string().describe("Order id, e.g. ORD-1001");
 const ticketId = z.string().describe("Ticket id, e.g. TKT-0001");
 
-const schemas = {
+export const schemas = {
   search_faq: z.object({ query: z.string().min(2).max(200).describe("The customer's question in a few keywords") }),
   list_my_orders: z.object({}),
   get_order: z.object({ order_id: orderId }),
@@ -28,7 +29,7 @@ const schemas = {
 
 type ToolName = keyof typeof schemas;
 
-const descriptions: Record<ToolName, string> = {
+export const descriptions: Record<ToolName, string> = {
   search_faq: "Search the company knowledge base for policies (shipping, returns, refunds, warranty, payments, hours).",
   list_my_orders: "List the current customer's orders with status.",
   get_order: "Get full details of one of the customer's orders, including tracking.",
@@ -40,11 +41,6 @@ const descriptions: Record<ToolName, string> = {
   get_ticket: "Get the status of one of the customer's tickets.",
   escalate_to_human: "Hand the ticket to a human support agent.",
 };
-
-export const toolDefinitions: Anthropic.Tool[] = (Object.keys(schemas) as ToolName[]).map((name) => {
-  const { $schema: _omit, ...input_schema } = z.toJSONSchema(schemas[name]) as Record<string, unknown>;
-  return { name, description: descriptions[name], input_schema: input_schema as Anthropic.Tool.InputSchema };
-});
 
 export interface ToolContext {
   phone: string; // taken from WhatsApp, never from the model
@@ -104,4 +100,23 @@ export function executeTool(name: string, rawInput: unknown, ctx: ToolContext): 
     if (err instanceof DomainError) return { ok: false, data: err.message };
     throw err;
   }
+}
+
+/**
+ * Wraps our zod-validated tools as LangChain tools.
+ * The customer's phone number comes from the graph's runtime config (set by the webhook),
+ * never from the model's arguments.
+ */
+export function createLangChainTools(services: Services) {
+  return (Object.keys(schemas) as ToolName[]).map((name) =>
+    tool(
+      async (input: unknown, config?: RunnableConfig) => {
+        const { phone, now } = (config?.configurable ?? {}) as { phone?: string; now?: string };
+        if (!phone) throw new Error("Missing customer phone in config.configurable");
+        const out = executeTool(name, input, { phone, services, now: now ? new Date(now) : new Date() });
+        return out.ok ? JSON.stringify(out.data) : `Error: ${String(out.data)}`;
+      },
+      { name, description: descriptions[name], schema: schemas[name] as any },
+    ),
+  );
 }

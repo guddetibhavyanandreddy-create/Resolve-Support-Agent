@@ -2,7 +2,7 @@
 
 An AI agent that lives inside WhatsApp and actually **resolves** customer complaints instead of just logging them. It answers policy questions, looks up orders, cancels unshipped orders, issues in-policy refunds on the spot, routes bigger decisions to a human, and keeps customers updated on WhatsApp.
 
-Built with **Node.js, Express, TypeScript, Claude (tool use) and the WhatsApp Cloud API**.
+Built with **Node.js, Express, TypeScript, LangGraph + LangChain, Claude and the WhatsApp Cloud API**. New to LangChain/LangGraph? Start with [docs/LANGCHAIN-LANGGRAPH-GUIDE.md](docs/LANGCHAIN-LANGGRAPH-GUIDE.md).
 
 ## What a conversation looks like
 
@@ -20,14 +20,14 @@ flowchart LR
   U[Customer on WhatsApp] --> M[Meta Cloud API]
   M -->|webhook| E[Express API]
   E --> S{Signature valid?\nDuplicate?\nRate limited?}
-  S -->|ok| A[Agent loop]
-  A <--> L[Claude + tools]
-  A --> R[Resolution service\nlimits enforced in code]
+  S -->|ok| G[LangGraph agent\nagent node and tools node]
+  G <--> L[Claude]
+  G --> R[Resolution service\nlimits enforced in code]
   R --> O[Orders]
   R --> TK[Tickets + timeline]
   R --> RF[Refunds]
-  A --> K[Knowledge base]
-  A -->|reply| M
+  G --> K[Knowledge base]
+  G -->|reply| M
   AD[Support team] -->|Bearer key| ADM[Admin API]
   ADM --> R
   ADM -->|status update| M
@@ -69,14 +69,14 @@ All routes need `Authorization: Bearer <ADMIN_API_KEY>`; the API is disabled unt
 - **No existence leaks.** "Order not found" and "not your order" return the same message.
 - **Webhook safety:** timing-safe HMAC signature check over the raw body, fast 200 ack, message-ID dedupe, per-user rate limit.
 - **Admin safety:** constant-time key comparison, notification failures never fail the admin action.
-- **Bounded agent loop:** max 5 tool steps, safe history trimming, graceful fallback.
-- **Testable by design:** the LLM and WhatsApp sender are injected, so everything runs in tests with fakes (41 tests).
+- **LangGraph state machine:** an agent node and a tools node with a conditional edge, a recursion limit as a step cap, per-customer memory via a checkpointer, and message trimming. A failed run resets that customer's thread so it can never be left half-finished.
+- **Testable by design:** the LLM and WhatsApp sender are injected, so everything runs in tests with fakes (42 tests, including the full graph run against a scripted fake model).
 
 ## Project structure
 
 ```
 apps/api/
-  src/agent/      agent loop, tool definitions, system prompt
+  src/agent/      LangGraph agent (graph.ts), tools, system prompt
   src/services/   orders, tickets, refunds, resolution rules, knowledge base
   src/admin/      support-team API
   src/store/      history, dedupe, rate limit (in-memory, swappable)
@@ -113,7 +113,10 @@ curl -H "Authorization: Bearer $ADMIN_API_KEY" localhost:3000/admin/stats
 - [x] WhatsApp webhook with signature check, dedupe, rate limiting
 - [x] Refunds with auto-approval limit, order cancellation, human escalation
 - [x] Ticket audit timeline, admin API, customer notifications, stats
-- [ ] Postgres (Prisma) replacing the in-memory stores
+- [x] Agent rebuilt on LangGraph + LangChain
+- [ ] Postgres (Prisma) for tickets/orders and a Postgres checkpointer for conversations
+- [ ] LangGraph `interrupt()` for in-graph human approval of large refunds
+- [ ] LangSmith tracing
 - [ ] BullMQ queue, retries and template messages for notifications outside the 24h window
 - [ ] React support console on top of the admin API
 - [ ] Embedding-based FAQ search
