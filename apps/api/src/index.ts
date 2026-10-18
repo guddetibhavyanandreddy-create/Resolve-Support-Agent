@@ -26,6 +26,7 @@ const app = createApp({
   services,
   sender: new WhatsAppClient(),
   adminApiKey: config.ADMIN_API_KEY,
+  dashboardOrigin: config.DASHBOARD_ORIGIN,
 });
 
 const server = app.listen(config.PORT, () => logger.info(`API running on port ${config.PORT} using ${config.LLM_PROVIDER} + Postgres`));

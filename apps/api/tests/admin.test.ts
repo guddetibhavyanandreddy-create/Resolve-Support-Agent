@@ -95,3 +95,21 @@ describe("admin API", () => {
     expect(body.autoResolutionRate).toBe(0.5);
   });
 });
+
+describe("CORS for the dashboard", () => {
+  it("allows only the configured dashboard origin", async () => {
+    const { createApp } = await import("../src/app.js");
+    const app = createApp({
+      agent: { reply: async () => "" },
+      store: new (await import("../src/store/chatStore.js")).ChatStore(),
+      services,
+      sender: { sendText: async () => {} },
+      adminApiKey: KEY,
+      dashboardOrigin: "https://console.example.com",
+    });
+    const allowed = await request(app).options("/admin/stats").set("Origin", "https://console.example.com").set("Access-Control-Request-Method", "GET");
+    expect(allowed.headers["access-control-allow-origin"]).toBe("https://console.example.com");
+    const blocked = await request(app).options("/admin/stats").set("Origin", "https://evil.example").set("Access-Control-Request-Method", "GET");
+    expect(blocked.headers["access-control-allow-origin"]).toBeUndefined();
+  });
+});

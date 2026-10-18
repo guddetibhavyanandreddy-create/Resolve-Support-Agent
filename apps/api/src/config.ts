@@ -8,6 +8,7 @@ const schema = z.object({
   COMPANY_NAME: z.string().default("Nimbus Store"),
   DEMO_MODE: z.enum(["true", "false"]).default("true").transform((v) => v === "true"),
   AUTO_REFUND_LIMIT_INR: z.coerce.number().default(3000),
+  DASHBOARD_ORIGIN: z.string().optional(), // e.g. https://console.example.com (comma-separated for several)
   ADMIN_API_KEY: z.string().min(16).optional(),
   DATABASE_URL: z.string().optional(),
   DATABASE_SSL: z.enum(["true", "false"]).default("true").transform((v) => v === "true"),

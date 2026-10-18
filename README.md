@@ -70,7 +70,7 @@ All routes need `Authorization: Bearer <ADMIN_API_KEY>`; the API is disabled unt
 - **Webhook safety:** timing-safe HMAC signature check over the raw body, fast 200 ack, message-ID dedupe, per-user rate limit.
 - **Admin safety:** constant-time key comparison, notification failures never fail the admin action.
 - **LangGraph state machine:** an agent node and a tools node with a conditional edge, a recursion limit as a step cap, per-customer memory via a checkpointer, and message trimming. A failed run resets that customer's thread so it can never be left half-finished.
-- **Testable by design:** the LLM and WhatsApp sender are injected, so everything runs in tests with fakes (52 tests against a real Postgres engine, including the full graph run with a scripted fake model).
+- **Testable by design:** the LLM and WhatsApp sender are injected, so everything runs in tests with fakes (53 API tests against a real Postgres engine, plus 12 dashboard tests).
 
 ## Choosing the AI model
 
@@ -96,7 +96,7 @@ apps/api/
   migrations/     SQL schema, applied automatically on startup
   src/whatsapp/   webhook router, signature check, send client
   tests/          vitest + supertest
-apps/dashboard/   planned React support console
+apps/dashboard/   React support console (tickets, refund approvals, stats)
 ```
 
 ## Run locally
@@ -117,6 +117,12 @@ Try the admin API:
 curl -H "Authorization: Bearer $ADMIN_API_KEY" localhost:3000/admin/stats
 ```
 
+### Run the support console
+```bash
+cd apps/dashboard && npm install && npm run dev   # http://localhost:5173
+```
+Sign in with your `ADMIN_API_KEY`. See [apps/dashboard/README.md](apps/dashboard/README.md).
+
 ### Connect WhatsApp
 1. Create a Meta developer app, add WhatsApp, and note the test number's `PHONE_NUMBER_ID` and an access token.
 2. Run `ngrok http 3000`, set the webhook URL to `https://<id>.ngrok.app/webhook` with your `WA_VERIFY_TOKEN`, and subscribe to `messages`.
@@ -133,7 +139,7 @@ curl -H "Authorization: Bearer $ADMIN_API_KEY" localhost:3000/admin/stats
 - [ ] LangGraph `interrupt()` for in-graph human approval of large refunds
 - [ ] LangSmith tracing
 - [ ] BullMQ queue, retries and template messages for notifications outside the 24h window
-- [ ] React support console on top of the admin API
+- [x] React support console on top of the admin API (apps/dashboard)
 - [ ] Embedding-based FAQ search
 - [ ] Deployment + demo video
 

@@ -1,0 +1,91 @@
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../src/App";
+
+const KEY = "test-admin-key-1234567";
+const ticket = {
+  id: "TKT-0001", phone: "919876543210", category: "refund", priority: "normal", subject: "Refund for ORD-1004",
+  description: "Screen is cracked", orderId: "ORD-1004", status: "escalated", escalationReason: "Refund needs human approval",
+  createdAt: "2026-10-16T05:00:00.000Z",
+  events: [{ at: "2026-10-16T05:00:00.000Z", actor: "agent", note: "Ticket created" }, { at: "2026-10-16T05:00:01.000Z", actor: "system", note: "Escalated: Refund needs human approval" }],
+};
+const refund = { id: "RFD-0001", phone: "919876543210", orderId: "ORD-1004", ticketId: "TKT-0001", amountInr: 5999, reason: "Screen is cracked", status: "pending_review", createdAt: "2026-10-16T05:00:00.000Z" };
+const stats = {
+  tickets: { total: 3, byStatus: { escalated: 1, resolved: 2 }, byCategory: { refund: 3 } },
+  refunds: { byStatus: { approved: 1, pending_review: 1 }, refundedInr: 2499, autoApproved: 1, manuallyApproved: 0 },
+  autoResolutionRate: 0.67,
+};
+
+let fetchMock: ReturnType<typeof vi.fn>;
+const json = (status: number, body: unknown) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }));
+
+beforeEach(() => {
+  sessionStorage.clear();
+  fetchMock = vi.fn((url: string, init?: RequestInit) => {
+    const auth = (init?.headers as Record<string, string>)?.Authorization;
+    if (auth !== `Bearer ${KEY}`) return json(401, { error: "Unauthorized" });
+    if (url.endsWith("/admin/stats")) return json(200, stats);
+    if (url.includes("/admin/tickets/") && url.endsWith("/resolve")) return json(200, { ticket: { ...ticket, status: "resolved" }, notified: true });
+    if (url.includes("/admin/tickets")) return json(200, [ticket]);
+    if (url.endsWith("/approve")) return json(200, { refund: { ...refund, status: "approved" }, notified: false });
+    if (url.includes("/admin/refunds")) return json(200, [refund]);
+    return json(404, { error: "not found" });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+async function signIn(key = KEY) {
+  const user = userEvent.setup();
+  render(<App />);
+  await user.type(screen.getByLabelText("Admin key"), key);
+  await user.click(screen.getByRole("button", { name: "Sign in" }));
+  return user;
+}
+
+describe("support console", () => {
+  it("rejects a wrong admin key", async () => {
+    await signIn("wrong-key-12345");
+    expect((await screen.findByRole("alert")).textContent).toContain("not accepted");
+  });
+
+  it("signs in and shows the overview numbers", async () => {
+    await signIn();
+    expect(await screen.findByText("Total tickets")).toBeTruthy();
+    expect(screen.getByText("₹2,499")).toBeTruthy();
+    expect(screen.getByText("67%")).toBeTruthy();
+  });
+
+  it("shows a ticket's timeline with the phone number masked", async () => {
+    const user = await signIn();
+    await user.click(await screen.findByRole("button", { name: "Tickets" }));
+    await user.click(await screen.findByText("TKT-0001"));
+    expect(await screen.findByText("Ticket created")).toBeTruthy();
+    expect(screen.getAllByText(/••••3210/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/919876543210/)).toBeNull();
+  });
+
+  it("approves a pending refund and warns when WhatsApp could not be notified", async () => {
+    const user = await signIn();
+    await user.click(await screen.findByRole("button", { name: "Refunds" }));
+    expect(await screen.findByText("₹5,999")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Refund RFD-0001 approved"));
+    expect(screen.getByRole("status").textContent).toContain("could not be sent");
+    const call = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/approve"))!;
+    expect((call[1] as RequestInit).method).toBe("POST");
+  });
+
+  it("requires a reason before rejecting", async () => {
+    const user = await signIn();
+    await user.click(await screen.findByRole("button", { name: "Refunds" }));
+    await user.click(await screen.findByRole("button", { name: "Reject" }));
+    expect((screen.getByRole("button", { name: "Confirm reject" }) as HTMLButtonElement).disabled).toBe(true);
+    await user.type(screen.getByLabelText("Rejection reason"), "Damage not covered");
+    expect((screen.getByRole("button", { name: "Confirm reject" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+});
