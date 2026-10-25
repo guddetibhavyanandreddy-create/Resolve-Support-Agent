@@ -9,3 +9,8 @@ export function verifySignature(rawBody: Buffer | undefined, header: string | un
   const b = Buffer.from(given);
   return a.length === b.length && timingSafeEqual(a, b);
 }
+
+/** The header value Meta would send for this body. Used by the local simulator and tests. */
+export function signPayload(rawBody: string | Buffer, appSecret: string): string {
+  return "sha256=" + createHmac("sha256", appSecret).update(rawBody).digest("hex");
+}

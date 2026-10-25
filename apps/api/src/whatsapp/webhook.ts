@@ -43,25 +43,36 @@ export function createWebhookRouter(deps: { agent: SupportAgent; store: ChatStor
     for (const msg of messages) void handleMessage(msg).catch((err) => logger.error({ err }, "handler crashed"));
   });
 
+  /** A failed send (expired token, recipient not allowed...) is logged, never thrown, so one bad message cannot crash the handler. */
+  async function send(to: string, body: string, log: typeof logger): Promise<void> {
+    try {
+      await deps.sender.sendText(to, body);
+      log.info("reply sent");
+    } catch (err) {
+      log.error({ reason: err instanceof Error ? err.message : String(err) }, "reply could not be delivered");
+    }
+  }
+
   async function handleMessage(msg: WaMessage): Promise<void> {
     if (!deps.store.markProcessed(msg.id)) return; // duplicate delivery
     const log = logger.child({ from: msg.from, messageId: msg.id });
+    log.info({ type: msg.type }, "message received"); // never log the text itself: it is customer data
 
     if (!deps.store.allow(msg.from)) {
       log.warn("rate limited");
-      return deps.sender.sendText(msg.from, "You're sending messages very quickly. Please try again in a bit.");
+      return send(msg.from, "You're sending messages very quickly. Please try again in a bit.", log);
     }
     if (msg.type !== "text" || !msg.text) {
-      return deps.sender.sendText(msg.from, "I can only read text messages for now.");
+      return send(msg.from, "I can only read text messages for now.", log);
     }
 
+    let reply = FALLBACK_REPLY;
     try {
-      const reply = await deps.agent.reply(msg.from, msg.text.body);
-      await deps.sender.sendText(msg.from, reply || FALLBACK_REPLY);
+      reply = (await deps.agent.reply(msg.from, msg.text.body)) || FALLBACK_REPLY;
     } catch (err) {
       log.error({ err }, "agent failed");
-      await deps.sender.sendText(msg.from, FALLBACK_REPLY);
     }
+    await send(msg.from, reply, log);
   }
 
   return router;

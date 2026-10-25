@@ -70,7 +70,7 @@ All routes need `Authorization: Bearer <ADMIN_API_KEY>`; the API is disabled unt
 - **Webhook safety:** timing-safe HMAC signature check over the raw body, fast 200 ack, message-ID dedupe, per-user rate limit.
 - **Admin safety:** constant-time key comparison, notification failures never fail the admin action.
 - **LangGraph state machine:** an agent node and a tools node with a conditional edge, a recursion limit as a step cap, per-customer memory via a checkpointer, and message trimming. A failed run resets that customer's thread so it can never be left half-finished.
-- **Testable by design:** the LLM and WhatsApp sender are injected, so everything runs in tests with fakes (53 API tests against a real Postgres engine, plus 12 dashboard tests).
+- **Testable by design:** the LLM and WhatsApp sender are injected, so everything runs in tests with fakes (60 API tests against a real Postgres engine, plus 12 dashboard tests).
 
 ## Choosing the AI model
 
@@ -116,6 +116,13 @@ Try the admin API:
 ```bash
 curl -H "Authorization: Bearer $ADMIN_API_KEY" localhost:3000/admin/stats
 ```
+
+### Test the WhatsApp pipeline without Meta
+```bash
+cd apps/api
+npm run simulate -- --from 919876543210 "refund my earbuds"
+```
+This posts a Meta-shaped, correctly signed message to your running API. If `--from` is a number on your Meta recipient list, the agent's reply arrives on that real phone. Meta only delivers real inbound messages once the app is published or the WhatsApp account is subscribed to it, so the simulator is the quickest way to develop and to record a demo.
 
 ### Run the support console
 ```bash
