@@ -8,7 +8,7 @@ const SECRET = "test-app-secret";
 /** config.ts reads the environment once at import, so each test sets env first and imports fresh. */
 async function appWith(opts: { secret?: string; agent?: (text: string) => Promise<string>; sendFails?: boolean }) {
   vi.resetModules();
-  if (opts.secret) vi.stubEnv("WA_APP_SECRET", opts.secret);
+  vi.stubEnv("WA_APP_SECRET", opts.secret ?? "");
   vi.stubEnv("WA_VERIFY_TOKEN", "verify-me");
   const { createApp } = await import("../src/app.js");
   const { ChatStore } = await import("../src/store/chatStore.js");
