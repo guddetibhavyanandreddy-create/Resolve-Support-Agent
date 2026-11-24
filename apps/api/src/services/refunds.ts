@@ -67,6 +67,14 @@ export class RefundRepo {
   listForPhone(phone: string, q: Queryable = this.db): Promise<Refund[]> {
     return this.select(q, "WHERE r.phone = $1", [phone]);
   }
+    /** Rs auto-approved for this customer since a given time (rolling window). */
+  async autoApprovedTotal(phone: string, since: Date, q: Queryable = this.db): Promise<number> {
+    const { rows } = await q.query<{ total: string }>(
+      "SELECT COALESCE(SUM(amount_inr), 0) AS total FROM refunds WHERE phone = $1 AND status = 'approved' AND decided_by = 'auto' AND created_at >= $2",
+      [phone, since.toISOString()],
+    );
+    return Number(rows[0].total);
+  }
 
   async get(id: string, q: Queryable = this.db): Promise<Refund> {
     const [r] = await this.select(q, "WHERE r.id = $1", [id.toUpperCase()]);

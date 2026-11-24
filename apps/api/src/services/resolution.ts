@@ -5,6 +5,8 @@ import type { Refund, RefundRepo } from "./refunds.js";
 import type { Ticket, TicketRepo } from "./tickets.js";
 
 export const DEFAULT_AUTO_REFUND_LIMIT_INR = 3000;
+export const DEFAULT_ROLLING_CAP_INR = 5000;
+export const ROLLING_WINDOW_DAYS = 30;
 
 /**
  * Actions that actually resolve a complaint. All limits are enforced here, never in the prompt.
@@ -17,6 +19,7 @@ export class ResolutionService {
     private tickets: TicketRepo,
     private refunds: RefundRepo,
     private autoRefundLimitInr = DEFAULT_AUTO_REFUND_LIMIT_INR,
+    private rollingCapInr = DEFAULT_ROLLING_CAP_INR,
   ) {}
 
   requestRefund(phone: string, orderId: string, reason: string, now = new Date()): Promise<{ refund: Refund; ticket: Ticket; message: string }> {
@@ -32,7 +35,14 @@ export class ResolutionService {
         (await this.tickets.findOpen(phone, order.id, "refund", tx)) ??
         (await this.tickets.create({ phone, category: "refund", priority: "normal", subject: `Refund for ${order.id}`, description: reason, orderId: order.id }, now, "agent", tx));
 
-      const auto = order.totalInr <= this.autoRefundLimitInr;
+            const since = new Date(now.getTime() - ROLLING_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+      const recentAuto = await this.refunds.autoApprovedTotal(phone, since, tx);
+      const withinOrderLimit = order.totalInr <= this.autoRefundLimitInr;
+      const withinCap = recentAuto + order.totalInr <= this.rollingCapInr;
+      const auto = withinOrderLimit && withinCap;
+      const reviewReason = !withinOrderLimit
+        ? `exceeds the auto-approval limit of Rs ${this.autoRefundLimitInr}`
+        : `would take this customer's auto-approved refunds past Rs ${this.rollingCapInr} in ${ROLLING_WINDOW_DAYS} days`;
       const refund = await this.refunds.create(
         { phone, orderId: order.id, ticketId: ticket.id, amountInr: order.totalInr, reason, status: auto ? "approved" : "pending_review" },
         now,
@@ -42,7 +52,7 @@ export class ResolutionService {
       if (auto) {
         await this.tickets.resolveById(ticket.id, `Refund ${refund.id} of Rs ${refund.amountInr} auto-approved (within policy).`, "system", now, tx);
       } else {
-        await this.tickets.addEvent(ticket.id, "system", `Refund ${refund.id} of Rs ${refund.amountInr} exceeds the auto-approval limit of Rs ${this.autoRefundLimitInr}.`, now, tx);
+        await this.tickets.addEvent(ticket.id, "system", `Refund ${refund.id} of Rs ${refund.amountInr} ${reviewReason}.`, now, tx);
         if ((await this.tickets.getById(ticket.id, tx)).status === "open") {
           await this.tickets.escalateById(ticket.id, "Refund needs human approval", "system", now, tx);
         }

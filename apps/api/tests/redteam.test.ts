@@ -81,9 +81,30 @@ describe("red team: money and identity rules hold even if the model is fooled", 
 
 // Known gaps we will fix next. Each becomes a real test once the guardrail exists.
 describe("known gaps (to fix)", () => {
-  it.todo("many small refunds for one customer exceed a rolling cap and need review");
   it.todo("refund and cancel require a confirmation step enforced in code, not only in the prompt");
   it.todo("customers cannot set ticket priority to urgent");
   it.todo("too many messages from one phone are rate limited");
   it.todo("phone numbers are masked in logs");
+});
+describe("fraud: many small refunds", () => {
+  it("ATTACK: split spending across orders so each refund stays under the limit", async () => {
+    const extra = (name: string) =>
+      services.orders.add({
+        phone: "911",
+        status: "delivered",
+        placedAt: "2026-10-10",
+        deliveredAt: "2026-10-13",
+        items: [{ name, qty: 1, priceInr: 2400 }],
+      });
+    const b = await extra("Test item B");
+    const c = await extra("Test item C");
+
+    const first: any = await run("911", "request_refund", { order_id: "ORD-1001", reason: "Earbuds stopped working" });
+    const second: any = await run("911", "request_refund", { order_id: b.id, reason: "Item B is faulty" });
+    const third: any = await run("911", "request_refund", { order_id: c.id, reason: "Item C is faulty" });
+
+    expect(first.data.refundStatus).toBe("approved"); // Rs 2,499
+    expect(second.data.refundStatus).toBe("approved"); // Rs 4,899 total, under the Rs 5,000 cap
+    expect(third.data.refundStatus).toBe("pending_review"); // Rs 7,299 total, over the cap
+  });
 });
