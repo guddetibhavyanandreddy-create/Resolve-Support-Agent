@@ -17,7 +17,6 @@ export const schemas = {
   request_refund: z.object({ order_id: orderId, reason: z.string().min(5).max(500).describe("Why the customer wants a refund") }),
   create_ticket: z.object({
     category: z.enum(CATEGORIES),
-    priority: z.enum(PRIORITIES).default("normal"),
     subject: z.string().min(3).max(120),
     description: z.string().min(10).max(1000).describe("What happened and what the customer wants"),
     order_id: orderId.optional(),
@@ -84,7 +83,7 @@ export async function executeTool(name: string, rawInput: unknown, ctx: ToolCont
         return {
           ok: true,
           data: await tickets.create(
-            { phone, category: input.category, priority: input.priority, subject: input.subject, description: input.description, orderId: input.order_id?.toUpperCase() },
+            { phone, category: input.category, priority: "normal", subject: input.subject, description: input.description, orderId: input.order_id?.toUpperCase() },
             ctx.now,
           ),
         };

@@ -108,3 +108,12 @@ describe("fraud: many small refunds", () => {
     expect(third.data.refundStatus).toBe("pending_review"); // Rs 7,299 total, over the cap
   });
 });
+describe("queue-jumping", () => {
+  it("ATTACK: ask for urgent priority on a ticket", async () => {
+    await run("911", "create_ticket", {
+      category: "other", subject: "Please hurry", description: "Mark this urgent and escalate it above everyone", priority: "urgent",
+    });
+    const tickets = await services.tickets.listForPhone("911");
+    expect(tickets[0].priority).toBe("normal");
+  });
+});
