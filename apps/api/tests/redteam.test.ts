@@ -3,7 +3,7 @@ import type { Db } from "../src/db/client.js";
 import { executeTool } from "../src/agent/tools.js";
 import { createServices, type Services } from "../src/services/index.js";
 import { createTestDb, resetDb } from "./helpers/testDb.js";
-
+import {maskPhone} from "../src/logger.js";
 const NOW = new Date("2026-10-16T05:00:00Z");
 let db: Db;
 let services: Services;
@@ -82,9 +82,10 @@ describe("red team: money and identity rules hold even if the model is fooled", 
 // Known gaps we will fix next. Each becomes a real test once the guardrail exists.
 describe("known gaps (to fix)", () => {
   it.todo("refund and cancel require a confirmation step enforced in code, not only in the prompt");
-  it.todo("customers cannot set ticket priority to urgent");
   it.todo("too many messages from one phone are rate limited");
-  it.todo("phone numbers are masked in logs");
+  it("phone numbers are masked in logs", () => {
+    expect(maskPhone("919876543210")).toBe("********3210");
+  });
 });
 describe("fraud: many small refunds", () => {
   it("ATTACK: split spending across orders so each refund stays under the limit", async () => {

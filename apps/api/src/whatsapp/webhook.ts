@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { FALLBACK_REPLY, type SupportAgent } from "../agent/graph.js";
 import { config } from "../config.js";
-import { logger } from "../logger.js";
+import { logger,maskPhone } from "../logger.js";
 import type { ChatStore } from "../store/chatStore.js";
 import type { Sender } from "./client.js";
 import { verifySignature } from "./signature.js";
@@ -55,7 +55,7 @@ export function createWebhookRouter(deps: { agent: SupportAgent; store: ChatStor
 
   async function handleMessage(msg: WaMessage): Promise<void> {
     if (!deps.store.markProcessed(msg.id)) return; // duplicate delivery
-    const log = logger.child({ from: msg.from, messageId: msg.id });
+    const log = logger.child({ from: maskPhone(msg.from), messageId: msg.id });
     log.info({ type: msg.type }, "message received"); // never log the text itself: it is customer data
 
     if (!deps.store.allow(msg.from)) {
