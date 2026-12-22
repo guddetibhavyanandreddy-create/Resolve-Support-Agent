@@ -12,7 +12,7 @@ export function createApp(deps: { agent: SupportAgent; store: ChatStore; service
   // Keep the raw body: Meta's signature is computed over the exact bytes.
   app.use(express.json({ verify: (req, _res, buf) => void (req.rawBody = buf) }));
   app.get("/health", (_req, res) => res.json({ status: "ok" }));
-  app.use("/webhook", createWebhookRouter({ agent: deps.agent, store: deps.store, sender: deps.sender }));
+  app.use("/webhook", createWebhookRouter({ agent: deps.agent, store: deps.store, sender: deps.sender, services: deps.services }));
   // The browser blocks a dashboard on one address from calling an API on another unless the API says it is allowed.
   if (deps.dashboardOrigin) {
     const origins = deps.dashboardOrigin.split(",").map((o) => o.trim());

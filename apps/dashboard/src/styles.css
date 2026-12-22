@@ -39,4 +39,12 @@ tbody tr { cursor: default; } .split tbody tr { cursor: pointer; } tr.selected {
 .stack { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; } .actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .timeline { padding-left: 18px; margin: 0; } .timeline li { margin-bottom: 6px; }
 .actor { font-size: 0.75rem; text-transform: uppercase; padding: 1px 6px; border-radius: 6px; background: var(--line); }
+.conversation-header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.chat { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; max-height: 60vh; overflow-y: auto; }
+.chat-message { max-width: 85%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); }
+.chat-message.customer { align-self: flex-start; }
+.chat-message.bot, .chat-message.human { align-self: flex-end; }
+.chat-message p { margin: 4px 0; white-space: pre-wrap; }
+.chat-meta { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 0.75rem; text-transform: uppercase; }
+.chat-status { display: block; text-align: right; }
 @media (max-width: 860px) { .split { grid-template-columns: 1fr; } header { gap: 12px; } main { padding: 12px; } table { display: block; overflow-x: auto; } }

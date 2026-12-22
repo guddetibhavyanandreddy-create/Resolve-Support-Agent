@@ -35,20 +35,41 @@ const TICKET_STATUSES = ["open", "escalated", "resolved"] as const;
 const REFUND_STATUSES = ["approved", "pending_review", "rejected"] as const;
 
 export function createAdminRouter(deps: { services: Services; sender: Sender; apiKey?: string }) {
-  const { tickets, refunds, resolution } = deps.services;
+  const { tickets, refunds, resolution, conversations } = deps.services;
   const router = Router();
   router.use(auth(deps.apiKey));
 
   /** Tell the customer about the outcome. A failed notification never fails the admin action. */
   async function notify(phone: string, body: string): Promise<boolean> {
+    let pendingId: number | undefined;
+    if (conversations) {
+      const pending = await conversations.saveOutboundForPhone(phone, "human", body, undefined, "pending");
+      pendingId = pending?.id;
+    }
     try {
-      await deps.sender.sendText(phone, body);
+      const sent = await deps.sender.sendText(phone, body);
+      if (pendingId && conversations) {
+        await conversations.updateOutboundStatus(pendingId, "sent", sent && "waMessageId" in sent ? sent.waMessageId : undefined);
+      }
       return true;
     } catch (err) {
+      if (pendingId && conversations) {
+        await conversations.updateOutboundStatus(pendingId, "failed", undefined);
+      }
       logger.error({ err, phone }, "customer notification failed");
       return false;
     }
   }
+
+  router.get("/conversations", wrap(async (_req, res) => {
+    res.json(await conversations.list());
+  }));
+
+  router.get("/conversations/:id/messages", wrap(async (req, res) => {
+    const conversation = await conversations.get(pid(req));
+    if (!conversation) return void res.sendStatus(404);
+    res.json(await conversations.messages(pid(req)));
+  }));
 
   router.get("/stats", wrap(async (_req, res) => {
     const all = await tickets.all();

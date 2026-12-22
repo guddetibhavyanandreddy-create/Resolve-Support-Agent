@@ -1,4 +1,4 @@
-import type { ActionResult, Refund, RefundStatus, Stats, Ticket, TicketStatus } from "./types";
+import type { ActionResult, Conversation, ConversationMessage, Refund, RefundStatus, Stats, Ticket, TicketStatus } from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -44,6 +44,8 @@ export function createApi(adminKey: string, options: Options = {}) {
     resolveTicket: (id: string, resolution: string) => post<{ ticket: Ticket } & ActionResult>(`/tickets/${id}/resolve`, { resolution }),
     approveRefund: (id: string, note?: string) => post<{ refund: Refund } & ActionResult>(`/refunds/${id}/approve`, { note }),
     rejectRefund: (id: string, reason: string) => post<{ refund: Refund } & ActionResult>(`/refunds/${id}/reject`, { reason }),
+    conversations: () => request<Conversation[]>("/conversations"),
+    conversationMessages: (id: string) => request<ConversationMessage[]>(`/conversations/${encodeURIComponent(id)}/messages`),
   };
 }
 

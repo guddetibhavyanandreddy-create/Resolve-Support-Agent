@@ -48,3 +48,27 @@ export interface Stats {
 export interface ActionResult {
   notified: boolean;
 }
+
+export type ConversationSender = "customer" | "bot" | "human";
+export type ConversationMessageStatus = "received" | "processing" | "processed" | "pending" | "sent" | "failed";
+
+export interface Conversation {
+  id: string;
+  phone: string;
+  lastMessageAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ConversationMessage {
+  id: number;
+  conversationId: string;
+  sender: ConversationSender;
+  text: string;
+  waMessageId?: string;
+  status: ConversationMessageStatus;
+  attemptCount: number;
+  processingStartedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}

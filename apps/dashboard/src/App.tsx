@@ -4,10 +4,11 @@ import { Login } from "./components/Login";
 import { Overview } from "./components/Overview";
 import { Refunds } from "./components/Refunds";
 import { Tickets } from "./components/Tickets";
+import { Conversations } from "./components/Conversations";
 import type { ActionResult } from "./types";
 
 const STORAGE_KEY = "resolveai-admin-key";
-type Tab = "overview" | "tickets" | "refunds";
+type Tab = "overview" | "conversations" | "tickets" | "refunds";
 type Notice = { kind: "ok" | "warn" | "error"; text: string };
 
 export default function App() {
@@ -47,7 +48,7 @@ export default function App() {
       <header>
         <h1>ResolveAI Console</h1>
         <nav>
-          {(["overview", "tickets", "refunds"] as Tab[]).map((t) => (
+          {(["overview", "conversations", "tickets", "refunds"] as Tab[]).map((t) => (
             <button key={t} className={tab === t ? "tab active" : "tab"} onClick={() => setTab(t)}>
               {t[0].toUpperCase() + t.slice(1)}
             </button>
@@ -67,6 +68,7 @@ export default function App() {
 
       <main>
         {tab === "overview" && <Overview api={api} refreshKey={refreshKey} />}
+        {tab === "conversations" && <Conversations api={api} refreshKey={refreshKey} />}
         {tab === "tickets" && <Tickets api={api} refreshKey={refreshKey} onResult={onResult} onError={onError} />}
         {tab === "refunds" && <Refunds api={api} refreshKey={refreshKey} onResult={onResult} onError={onError} />}
       </main>

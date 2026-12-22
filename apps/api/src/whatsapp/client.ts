@@ -2,11 +2,11 @@ import { config } from "../config.js";
 import { logger } from "../logger.js";
 
 export interface Sender {
-  sendText(to: string, body: string): Promise<void>;
+  sendText(to: string, body: string): Promise<{ waMessageId?: string } | void>;
 }
 
 export class WhatsAppClient implements Sender {
-  async sendText(to: string, body: string): Promise<void> {
+  async sendText(to: string, body: string): Promise<{ waMessageId?: string } | void> {
     if (!config.WA_ACCESS_TOKEN || !config.WA_PHONE_NUMBER_ID) {
       logger.warn({ to, body }, "WhatsApp credentials missing; message not sent");
       // Throw so callers (like the admin API) can truthfully report that the customer was NOT notified.
@@ -22,5 +22,7 @@ export class WhatsAppClient implements Sender {
       logger.error({ status: res.status, body: detail }, "WhatsApp send failed");
       throw new Error(`WhatsApp send failed (${res.status})`);
     }
+    const result = await res.json() as { messages?: Array<{ id?: string }> };
+    return { waMessageId: result.messages?.[0]?.id };
   }
 }

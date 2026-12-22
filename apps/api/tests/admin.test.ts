@@ -47,6 +47,24 @@ describe("admin API", () => {
     await request(app).get("/admin/tickets").set("Authorization", "Bearer wrong").expect(401);
   });
 
+  it("lists and retrieves conversations only with a valid key", async () => {
+    const claim = await services.conversations.claimInbound("919001234567", "wamid.ADMIN", "hello", NOW);
+    await services.conversations.markInbound(claim.messageId!, "processed", NOW);
+    await services.conversations.saveOutbound(claim.conversationId, "bot", "Hi", "wamid.OUT", "sent", NOW);
+    const app = appWith();
+
+    await request(app).get("/admin/conversations").expect(401);
+    await request(app).get("/admin/conversations").set(auth).expect(200).then((res) => {
+      expect(res.body).toEqual(expect.arrayContaining([expect.objectContaining({ id: claim.conversationId, phone: "919001234567" })]));
+    });
+    await request(app).get(`/admin/conversations/${claim.conversationId}/messages`).set(auth).expect(200).then((res) => {
+      expect(res.body).toHaveLength(2);
+      expect(res.body[0]).toEqual(expect.objectContaining({ sender: "customer", text: "hello", status: "processed" }));
+      expect(res.body[1]).toEqual(expect.objectContaining({ sender: "bot", text: "Hi", status: "sent", waMessageId: "wamid.OUT" }));
+    });
+    await request(app).get("/admin/conversations/CONV-9999/messages").set(auth).expect(404);
+  });
+
   it("lists tickets and filters by status", async () => {
     await services.resolution.requestRefund("911", await orderId("Smart Watch"), "Screen is cracked", NOW);
     const app = appWith();

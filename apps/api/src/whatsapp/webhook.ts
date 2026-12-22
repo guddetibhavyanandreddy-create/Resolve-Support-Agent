@@ -5,6 +5,7 @@ import { logger,maskPhone } from "../logger.js";
 import type { ChatStore } from "../store/chatStore.js";
 import type { Sender } from "./client.js";
 import { verifySignature } from "./signature.js";
+import type { Services } from "../services/index.js";
 
 declare module "node:http" {
   interface IncomingMessage {
@@ -19,7 +20,7 @@ interface WaMessage {
   text?: { body: string };
 }
 
-export function createWebhookRouter(deps: { agent: SupportAgent; store: ChatStore; sender: Sender }) {
+export function createWebhookRouter(deps: { agent: SupportAgent; store: ChatStore; sender: Sender; services?: Services }) {
   const router = Router();
 
   // Meta calls this once when you register the webhook.
@@ -43,20 +44,65 @@ export function createWebhookRouter(deps: { agent: SupportAgent; store: ChatStor
     for (const msg of messages) void handleMessage(msg).catch((err) => logger.error({ err }, "handler crashed"));
   });
 
-  /** A failed send (expired token, recipient not allowed...) is logged, never thrown, so one bad message cannot crash the handler. */
+  /** A failed send is logged and persisted as a failed outbound message, never thrown. */
   async function send(to: string, body: string, log: typeof logger): Promise<void> {
+    const services = deps.services;
+    let pendingId: number | undefined;
+    if (services?.conversations) {
+      const pending = await services.conversations.saveOutboundForPhone(to, "bot", body, undefined, "pending");
+      pendingId = pending?.id;
+    }
     try {
-      await deps.sender.sendText(to, body);
+      const sent = await deps.sender.sendText(to, body);
+      if (pendingId && services?.conversations) {
+        await services.conversations.updateOutboundStatus(pendingId, "sent", sent && "waMessageId" in sent ? sent.waMessageId : undefined);
+      }
       log.info("reply sent");
     } catch (err) {
+      if (pendingId && services?.conversations) {
+        await services.conversations.updateOutboundStatus(pendingId, "failed", undefined);
+      }
       log.error({ reason: err instanceof Error ? err.message : String(err) }, "reply could not be delivered");
     }
   }
 
   async function handleMessage(msg: WaMessage): Promise<void> {
-    if (!deps.store.markProcessed(msg.id)) return; // duplicate delivery
     const log = logger.child({ from: maskPhone(msg.from), messageId: msg.id });
     log.info({ type: msg.type }, "message received"); // never log the text itself: it is customer data
+    const services = deps.services;
+    if (!services?.conversations && !deps.store.markProcessed(msg.id)) return;
+
+    if (services?.conversations) {
+      const claim = await services.conversations.claimInbound(
+        msg.from,
+        msg.id,
+        msg.type === "text" && msg.text ? msg.text.body : "",
+      );
+      if (!claim.claimed) return;
+
+      if (!msg.text || msg.type !== "text") {
+        await services.conversations.markInbound(claim.messageId!, "processed");
+        return send(msg.from, "I can only read text messages for now.", log);
+      }
+
+      if (!deps.store.allow(msg.from)) {
+        await services.conversations.markInbound(claim.messageId!, "processed");
+        log.warn("rate limited");
+        return send(msg.from, "You're sending messages very quickly. Please try again in a bit.", log);
+      }
+
+      let reply = FALLBACK_REPLY;
+      let agentFailed = false;
+      try {
+        reply = (await deps.agent.reply(msg.from, msg.text.body)) || FALLBACK_REPLY;
+      } catch (err) {
+        agentFailed = true;
+        log.error({ err }, "agent failed");
+      }
+      await services.conversations.markInbound(claim.messageId!, agentFailed ? "failed" : "processed");
+      await send(msg.from, reply, log);
+      return;
+    }
 
     if (!deps.store.allow(msg.from)) {
       log.warn("rate limited");
