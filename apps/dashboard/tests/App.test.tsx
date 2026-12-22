@@ -26,6 +26,19 @@ beforeEach(() => {
     const auth = (init?.headers as Record<string, string>)?.Authorization;
     if (auth !== `Bearer ${KEY}`) return json(401, { error: "Unauthorized" });
     if (url.endsWith("/admin/stats")) return json(200, stats);
+    if (url.endsWith("/admin/conversations/CONV-0001/messages")) {
+      return json(200, [{
+        id: 1, conversationId: "CONV-0001", sender: "bot", text: "Could not deliver this reply",
+        status: "failed", attemptCount: 0, createdAt: "2026-10-16T05:00:00.000Z",
+        updatedAt: "2026-10-16T05:00:00.000Z",
+      }]);
+    }
+    if (url.endsWith("/admin/conversations")) {
+      return json(200, [{
+        id: "CONV-0001", phone: "919876543210", lastMessageAt: "2026-10-16T05:00:00.000Z",
+        createdAt: "2026-10-16T05:00:00.000Z", updatedAt: "2026-10-16T05:00:00.000Z",
+      }]);
+    }
     if (url.includes("/admin/tickets/") && url.endsWith("/resolve")) return json(200, { ticket: { ...ticket, status: "resolved" }, notified: true });
     if (url.includes("/admin/tickets")) return json(200, [ticket]);
     if (url.endsWith("/approve")) return json(200, { refund: { ...refund, status: "approved" }, notified: false });
@@ -67,6 +80,15 @@ describe("support console", () => {
     expect(await screen.findByText("Ticket created")).toBeTruthy();
     expect(screen.getAllByText(/••••3210/).length).toBeGreaterThan(0);
     expect(screen.queryByText(/919876543210/)).toBeNull();
+  });
+
+  it("shows a failed outbound conversation message as failed", async () => {
+    const user = await signIn();
+    await user.click(await screen.findByRole("button", { name: "Conversations" }));
+    await user.click(await screen.findByText("CONV-0001"));
+
+    expect(await screen.findByText("Could not deliver this reply")).toBeTruthy();
+    expect(await screen.findByText("Failed")).toBeTruthy();
   });
 
   it("approves a pending refund and warns when WhatsApp could not be notified", async () => {

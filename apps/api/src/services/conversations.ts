@@ -26,83 +26,54 @@ export interface ConversationMessage {
 export class ConversationRepo {
   constructor(private db: Db) {}
 
-  private async conversationForPhone(phone: string, now: Date, q: Queryable) {
-    const { rows } = await q.query<{ id: string }>(
-      `INSERT INTO conversations (phone, created_at, updated_at)
-       VALUES ($1, $2, $2)
-       ON CONFLICT (phone) DO UPDATE SET updated_at = EXCLUDED.updated_at
-       RETURNING id`,
-      [phone, now.toISOString()],
-    );
-    return rows[0].id;
-  }
-
   async claimInbound(phone: string, waMessageId: string, text: string, now = new Date(), timeoutMs = 5 * 60 * 1000): Promise<{ claimed: boolean; conversationId: string; messageId?: number }> {
-    return this.db.transaction(async (tx) => {
-      const conversationId = await this.conversationForPhone(phone, now, tx);
-      const inserted = await tx.query<{ id: number }>(
-        `INSERT INTO conversation_messages
-           (conversation_id, sender, text, wa_message_id, status, attempt_count, processing_started_at, created_at, updated_at)
-         VALUES ($1, 'customer', $2, $3, 'received', 0, NULL, $4, $4)
-         ON CONFLICT (wa_message_id) WHERE sender = 'customer' AND wa_message_id IS NOT NULL DO NOTHING
-         RETURNING id`,
-        [conversationId, text, waMessageId, now.toISOString()],
-      );
+    const time = now.toISOString();
+    const cutoff = new Date(now.getTime() - timeoutMs).toISOString();
+    const { rows } = await this.db.query<{ id: number; conversationId: string }>(
+      `WITH conversation AS (
+         INSERT INTO conversations (phone, created_at, updated_at)
+         VALUES ($1, $4, $4)
+         ON CONFLICT (phone) DO UPDATE SET updated_at = EXCLUDED.updated_at
+         RETURNING id
+       )
+       INSERT INTO conversation_messages
+         (conversation_id, sender, text, wa_message_id, status, attempt_count, processing_started_at, created_at, updated_at)
+       SELECT id, 'customer', $2, $3, 'processing', 1, $4, $4, $4
+       FROM conversation
+       ON CONFLICT (wa_message_id) WHERE sender = 'customer' AND wa_message_id IS NOT NULL
+       DO UPDATE SET
+         status = 'processing',
+         attempt_count = conversation_messages.attempt_count + 1,
+         processing_started_at = EXCLUDED.processing_started_at,
+         updated_at = EXCLUDED.updated_at
+       WHERE conversation_messages.status IN ('received', 'failed')
+          OR (
+            conversation_messages.status = 'processing'
+            AND (
+              conversation_messages.processing_started_at IS NULL
+              OR conversation_messages.processing_started_at <= $5
+            )
+          )
+       RETURNING id, conversation_id AS "conversationId"`,
+      [phone, text, waMessageId, time, cutoff],
+    );
 
-      if (inserted.rows[0]) {
-        const claimed = await tx.query<{ id: number }>(
-          `UPDATE conversation_messages
-           SET status = 'processing', attempt_count = 1, processing_started_at = $2, updated_at = $2
-           WHERE id = $1 AND status = 'received'
-           RETURNING id`,
-          [inserted.rows[0].id, now.toISOString()],
-        );
-        if (claimed.rows[0]) await this.touch(conversationId, now, tx);
-        return { claimed: Boolean(claimed.rows[0]), conversationId, messageId: claimed.rows[0]?.id };
-      }
+    if (rows[0]) {
+      await this.touch(rows[0].conversationId, now);
+      return { claimed: true, conversationId: rows[0].conversationId, messageId: rows[0].id };
+    }
 
-      const existing = await tx.query<{ id: number; status: string }>(
-        `SELECT id, status
-         FROM conversation_messages
-         WHERE sender = 'customer'
-           AND wa_message_id = $1
-           AND sender = 'customer'
-           AND wa_message_id IS NOT NULL`,
-        [waMessageId],
-      );
-      const row = existing.rows[0];
-      if (!row) return { claimed: false, conversationId };
+    const existing = await this.db.query<{ id: number; conversationId: string }>(
+      `SELECT id, conversation_id AS "conversationId"
+       FROM conversation_messages
+       WHERE sender = 'customer' AND wa_message_id = $1`,
+      [waMessageId],
+    );
+    if (existing.rows[0]) {
+      return { claimed: false, conversationId: existing.rows[0].conversationId, messageId: existing.rows[0].id };
+    }
 
-      if (row.status === "received" || row.status === "failed") {
-        const claimed = await tx.query<{ id: number }>(
-          `UPDATE conversation_messages
-           SET status = 'processing', attempt_count = attempt_count + 1, processing_started_at = $2, updated_at = $2
-           WHERE id = $1 AND status IN ('received', 'failed')
-           RETURNING id`,
-          [row.id, now.toISOString()],
-        );
-        if (claimed.rows[0]) await this.touch(conversationId, now, tx);
-        return { claimed: Boolean(claimed.rows[0]), conversationId, messageId: claimed.rows[0]?.id };
-      }
-
-      if (row.status === "processing") {
-        const cutoff = new Date(now.getTime() - timeoutMs).toISOString();
-        const claimed = await tx.query<{ id: number }>(
-          `UPDATE conversation_messages
-           SET status = 'processing', attempt_count = attempt_count + 1,
-               processing_started_at = $3, updated_at = $3
-           WHERE id = $1
-             AND status = 'processing'
-             AND (processing_started_at IS NULL OR processing_started_at <= $2)
-           RETURNING id`,
-          [row.id, cutoff, now.toISOString()],
-        );
-        if (claimed.rows[0]) await this.touch(conversationId, now, tx);
-        return { claimed: Boolean(claimed.rows[0]), conversationId, messageId: claimed.rows[0]?.id };
-      }
-
-      return { claimed: false, conversationId, messageId: row.id };
-    });
+    throw new Error("Inbound claim was not returned and no matching message exists");
   }
 
   async markInbound(inboundMessageId: number, status: "processed" | "failed", now = new Date()) {
