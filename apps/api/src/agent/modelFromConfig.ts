@@ -9,3 +9,7 @@ export const settingsFromConfig = (): ModelSettings => ({
 
 export const hasLlmKey = () => Boolean(apiKeyFor(settingsFromConfig()));
 export const modelFromConfig = () => createModel(settingsFromConfig());
+export const fallbackModelFromConfig = () => {
+  const model = config.LLM_FALLBACK_MODEL?.trim();
+  return model ? createModel({ ...settingsFromConfig(), model }) : undefined;
+};

@@ -10,9 +10,11 @@ export function createPgDb(connectionString: string, ssl = true): PgDb {
   const pool = new pg.Pool({
     connectionString,
     max: 5,
+    connectionTimeoutMillis: 2000,
+    statement_timeout: 2000,
     ssl: ssl ? { rejectUnauthorized: false } : undefined,
   });
-  pool.on("error", (err) => console.error("Postgres pool error:", err.message));
+  pool.on("error", () => console.error("Postgres pool error"));
 
   const wrap = (c: pg.Pool | pg.PoolClient): Queryable => ({
     query: async (sql, params) => ({ rows: (await c.query(sql, params as unknown[])).rows }),

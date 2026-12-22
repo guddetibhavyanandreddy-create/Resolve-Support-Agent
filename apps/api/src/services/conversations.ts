@@ -1,4 +1,5 @@
 import type { Db, Queryable } from "../db/client.js";
+import type { Ticket, TicketRepo } from "./tickets.js";
 export type ConversationSender = "customer" | "bot" | "human";
 export type ConversationMessageStatus = "received" | "processing" | "processed" | "pending" | "sent" | "failed";
 
@@ -25,6 +26,52 @@ export interface ConversationMessage {
 
 export class ConversationRepo {
   constructor(private db: Db) {}
+
+  async ensureFallbackTicket(inboundMessageId: number, phone: string, text: string, tickets: TicketRepo, now = new Date()): Promise<Ticket> {
+    return this.db.transaction(async (tx) => {
+      const { rows } = await tx.query<{ fallbackTicketId: string | null }>(
+        `SELECT fallback_ticket_id AS "fallbackTicketId"
+         FROM conversation_messages
+         WHERE id = $1 AND sender = 'customer'
+         FOR UPDATE`,
+        [inboundMessageId],
+      );
+      if (!rows[0]) throw new Error("Cannot create follow-up ticket for a missing inbound message");
+      if (rows[0].fallbackTicketId) return tickets.getById(rows[0].fallbackTicketId, tx);
+
+      const openTicket = (await tickets.listForPhone(phone, tx)).find((ticket) => ticket.status !== "resolved");
+      let ticket: Ticket;
+      if (openTicket) {
+        await tickets.addEvent(
+          openTicket.id,
+          "system",
+          "The assistant could not complete a customer message; human follow-up is needed.",
+          now,
+          tx,
+        );
+        ticket = await tickets.getById(openTicket.id, tx);
+      } else {
+        ticket = await tickets.create(
+          {
+            phone,
+            category: "other",
+            priority: "normal",
+            subject: "Assistant follow-up required",
+            description: `The assistant could not complete this request. Customer message: ${text.slice(0, 1000)}`,
+          },
+          now,
+          "system",
+          tx,
+        );
+      }
+
+      await tx.query(
+        `UPDATE conversation_messages SET fallback_ticket_id = $2, updated_at = $3 WHERE id = $1`,
+        [inboundMessageId, ticket.id, now.toISOString()],
+      );
+      return ticket;
+    });
+  }
 
   async claimInbound(phone: string, waMessageId: string, text: string, now = new Date(), timeoutMs = 5 * 60 * 1000): Promise<{ claimed: boolean; conversationId: string; messageId?: number }> {
     const time = now.toISOString();

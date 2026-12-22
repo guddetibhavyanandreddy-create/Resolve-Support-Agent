@@ -1,7 +1,7 @@
 import { AIMessage, type BaseMessage } from "@langchain/core/messages";
 import { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import type { ChatResult } from "@langchain/core/outputs";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "../src/db/client.js";
 import { FALLBACK_REPLY, createSupportAgent } from "../src/agent/graph.js";
 import { createServices, type Services } from "../src/services/index.js";
@@ -13,8 +13,8 @@ const NOW = new Date("2026-10-16T05:00:00Z");
 class ScriptedModel extends BaseChatModel {
   calls: BaseMessage[][] = [];
   private i = 0;
-  constructor(private script: AIMessage[]) {
-    super({});
+  constructor(private script: Array<AIMessage | Error | (() => Promise<AIMessage>)>) {
+    super({ maxRetries: 0 });
   }
   _llmType() {
     return "scripted";
@@ -24,7 +24,9 @@ class ScriptedModel extends BaseChatModel {
   }
   async _generate(messages: BaseMessage[]): Promise<ChatResult> {
     this.calls.push(messages);
-    const message = this.script[Math.min(this.i++, this.script.length - 1)];
+    const step = this.script[Math.min(this.i++, this.script.length - 1)];
+    if (step instanceof Error) throw step;
+    const message = typeof step === "function" ? await step() : step;
     return { generations: [{ message, text: typeof message.content === "string" ? message.content : "" }] };
   }
 }
@@ -109,6 +111,37 @@ describe("support agent (LangGraph)", () => {
     await ask("I am A", "911");
     await ask("I am B", "922");
     expect(model.calls[1].filter((m) => m.getType() === "human")).toHaveLength(1);
+  });
+
+  it("uses the fallback model on a 503 without retrying any tool", async () => {
+    await services.orders.ensureDemoData("911", NOW);
+    const unavailable = Object.assign(new Error("service unavailable"), { status: 503 });
+    const primary = new ScriptedModel([
+      callTool("request_refund", { order_id: "ORD-1001", reason: "Product stopped working" }),
+      unavailable,
+    ]);
+    const fallback = new ScriptedModel([say("Your refund request was submitted.")]);
+    const requestRefund = vi.spyOn(services.resolution, "requestRefund");
+    const agent = createSupportAgent({ model: primary, fallbackModel: fallback, services });
+
+    try {
+      expect(await agent.reply("911", "refund please", NOW)).toBe("Your refund request was submitted.");
+      expect(fallback.calls).toHaveLength(1);
+      expect(requestRefund).toHaveBeenCalledTimes(1);
+      expect(await services.refunds.listForPhone("911")).toHaveLength(1);
+    } finally {
+      requestRefund.mockRestore();
+    }
+  });
+
+  it("uses the fallback model when a model call times out", async () => {
+    const primary = new ScriptedModel([() => new Promise<AIMessage>(() => undefined)]);
+    const fallback = new ScriptedModel([say("I can help with that.")]);
+    const agent = createSupportAgent({ model: primary, fallbackModel: fallback, services, modelCallTimeoutMs: 10 });
+
+    expect(await agent.reply("911", "hello", NOW)).toBe("I can help with that.");
+    expect(primary.calls).toHaveLength(1);
+    expect(fallback.calls).toHaveLength(1);
   });
 
   it("stops looping after the step cap and recovers on the next message", async () => {

@@ -1,7 +1,7 @@
 import { createApp } from "./app.js";
 import { createSupportAgent } from "./agent/graph.js";
 import { keyNameFor } from "./agent/model.js";
-import { hasLlmKey, modelFromConfig } from "./agent/modelFromConfig.js";
+import { fallbackModelFromConfig, hasLlmKey, modelFromConfig } from "./agent/modelFromConfig.js";
 import { config } from "./config.js";
 import { connectDb, createCheckpointer } from "./db/connect.js";
 import { runMigrations } from "./db/migrate.js";
@@ -21,7 +21,7 @@ const services = createServices(db, config.BUSINESS_TZ, config.AUTO_REFUND_LIMIT
 const checkpointer = await createCheckpointer(db);
 
 const app = createApp({
-  agent: createSupportAgent({ model: modelFromConfig(), services, checkpointer }),
+  agent: createSupportAgent({ model: modelFromConfig(), fallbackModel: fallbackModelFromConfig(), services, checkpointer }),
   store: new ChatStore(),
   services,
   sender: new WhatsAppClient(),

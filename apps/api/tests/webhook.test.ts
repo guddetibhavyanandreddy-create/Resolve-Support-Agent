@@ -1,5 +1,9 @@
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AIMessage, type BaseMessage } from "@langchain/core/messages";
+import { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import type { ChatResult } from "@langchain/core/outputs";
+import { createSupportAgent, FALLBACK_REPLY, type SupportAgent } from "../src/agent/graph.js";
 import { buildTextWebhook } from "../src/whatsapp/payload.js";
 import { signPayload, verifySignature } from "../src/whatsapp/signature.js";
 import { createServices } from "../src/services/index.js";
@@ -15,6 +19,7 @@ async function appWith(opts: {
   sendFails?: boolean;
   beforeSend?: () => Promise<void>;
   services?: Services;
+  supportAgent?: SupportAgent;
 }) {
   vi.resetModules();
   vi.stubEnv("WA_APP_SECRET", opts.secret ?? "");
@@ -23,7 +28,7 @@ async function appWith(opts: {
   const { ChatStore } = await import("../src/store/chatStore.js");
   const sent: { to: string; body: string }[] = [];
   const app = createApp({
-    agent: { reply: async (_user: string, text: string) => (opts.agent ? opts.agent(text) : `echo: ${text}`) },
+    agent: opts.supportAgent ?? { reply: async (_user: string, text: string) => (opts.agent ? opts.agent(text) : `echo: ${text}`) },
     store: new ChatStore(),
     services: opts.services ?? ({} as never),
     sender: {
@@ -37,12 +42,37 @@ async function appWith(opts: {
   return { app, sent };
 }
 
-async function appWithPersistentConversations(opts: Parameters<typeof appWith>[0]) {
+async function appWithPersistentConversations(opts: Parameters<typeof appWith>[0] & {
+  agentFactory?: (services: Services) => SupportAgent;
+}) {
   const db = await createTestDb();
   const services = createServices(db, "Asia/Kolkata", 3000);
-  const setup = await appWith({ ...opts, services });
-  return { ...setup, services, close: () => db.close() };
+  const { agentFactory, ...appOptions } = opts;
+  const supportAgent = agentFactory?.(services);
+  const setup = await appWith({ ...appOptions, services, supportAgent });
+  return { ...setup, services, db, close: () => db.close() };
 }
+
+class ScriptedModel extends BaseChatModel {
+  private index = 0;
+  constructor(private readonly script: AIMessage[]) {
+    super({ maxRetries: 0 });
+  }
+  _llmType() {
+    return "scripted";
+  }
+  bindTools(): any {
+    return this;
+  }
+  async _generate(messages: BaseMessage[]): Promise<ChatResult> {
+    void messages;
+    const message = this.script[Math.min(this.index++, this.script.length - 1)];
+    return { generations: [{ message, text: typeof message.content === "string" ? message.content : "" }] };
+  }
+}
+
+const toolCall = (name: string, args: Record<string, unknown>) =>
+  new AIMessage({ content: "", tool_calls: [{ id: "late-tool", name, args, type: "tool_call" }] });
 
 beforeEach(() => vi.unstubAllEnvs());
 afterEach(() => vi.unstubAllEnvs());
@@ -158,6 +188,55 @@ describe("WhatsApp webhook", () => {
       expect(agentCalls).toBe(1);
       expect(sent).toEqual([{ to: "919876543210", body: "reply: help" }]);
       expect(messages.filter((message) => message.sender === "customer")).toHaveLength(1);
+    } finally {
+      await close();
+    }
+  });
+
+  it("sends one fallback within 60 seconds when a tool finishes after the deadline", async () => {
+    const phone = "919876543210";
+    let refundCalls = 0;
+    const { app, sent, services, db, close } = await appWithPersistentConversations({
+      agentFactory: (currentServices) => {
+        const requestRefund = currentServices.resolution.requestRefund.bind(currentServices.resolution);
+        vi.spyOn(currentServices.resolution, "requestRefund").mockImplementation(async (...args) => {
+          refundCalls += 1;
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          return requestRefund(...args);
+        });
+        return createSupportAgent({
+          model: new ScriptedModel([
+            toolCall("request_refund", { order_id: "ORD-1001", reason: "Product stopped working" }),
+            new AIMessage("The refund is complete."),
+          ]),
+          services: currentServices,
+          modelCallTimeoutMs: 1000,
+          agentDeadlineMs: 1000,
+        });
+      },
+    });
+
+    try {
+      await services.orders.ensureDemoData(phone);
+      const body = JSON.stringify(buildTextWebhook({ from: phone, text: "refund my order", messageId: "wamid.LATE-TOOL" }));
+      const startedAt = Date.now();
+      await request(app).post("/webhook").set("Content-Type", "application/json").send(body).expect(200);
+      await vi.waitFor(() => expect(sent).toHaveLength(1), { timeout: 5000 });
+      expect(Date.now() - startedAt).toBeLessThan(60_000);
+      expect(sent[0].body).toBe(FALLBACK_REPLY);
+      expect(await services.tickets.listForPhone(phone)).toHaveLength(1);
+
+      await request(app).post("/webhook").set("Content-Type", "application/json").send(body).expect(200);
+      await new Promise((resolve) => setTimeout(resolve, 2200));
+
+      const { rows } = await db.query<{ fallback_ticket_id: string | null }>(
+        "SELECT fallback_ticket_id FROM conversation_messages WHERE wa_message_id = $1",
+        ["wamid.LATE-TOOL"],
+      );
+      expect(refundCalls).toBe(1);
+      expect(rows[0].fallback_ticket_id).toBeTruthy();
+      expect(await services.tickets.listForPhone(phone)).toHaveLength(2);
+      expect(sent).toHaveLength(1);
     } finally {
       await close();
     }

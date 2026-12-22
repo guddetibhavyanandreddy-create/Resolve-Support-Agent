@@ -35,11 +35,11 @@ export function createModel(s: ModelSettings): BaseChatModel {
   const apiKey = apiKeyFor(s) ?? "missing-key";
   switch (s.provider) {
     case "anthropic":
-      return new ChatAnthropic({ model, apiKey, maxTokens: 1000 });
+      return new ChatAnthropic({ model, apiKey, maxTokens: 1000, maxRetries: 0 });
     case "gemini":
-      return new ChatGoogleGenerativeAI({ model, apiKey, maxOutputTokens: 1000 });
+      return new ChatGoogleGenerativeAI({ model, apiKey, maxOutputTokens: 1000, maxRetries: 0 });
     case "nvidia":
       // NVIDIA's hosted endpoints speak the OpenAI API, so the OpenAI client works with a different base URL.
-      return new ChatOpenAI({ model, apiKey, maxTokens: 1000, configuration: { baseURL: NVIDIA_BASE_URL } });
+      return new ChatOpenAI({ model, apiKey, maxTokens: 1000, maxRetries: 0, configuration: { baseURL: NVIDIA_BASE_URL } });
   }
 }

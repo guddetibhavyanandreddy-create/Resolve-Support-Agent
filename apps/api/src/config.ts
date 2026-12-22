@@ -14,6 +14,7 @@ const schema = z.object({
   DATABASE_SSL: z.enum(["true", "false"]).default("true").transform((v) => v === "true"),
   LLM_PROVIDER: z.enum(["anthropic", "gemini", "nvidia"]).default("anthropic"),
   LLM_MODEL: z.string().optional(), // overrides the provider's default model
+  LLM_FALLBACK_MODEL: z.string().optional(),
   ANTHROPIC_API_KEY: z.string().optional(),
   GOOGLE_API_KEY: z.string().optional(),
   NVIDIA_API_KEY: z.string().optional(),

@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { Router, type NextFunction, type Request, type RequestHandler, type Response } from "express";
 import { z } from "zod";
-import { logger } from "../logger.js";
+import { logger, maskPhone, safeErrorFields } from "../logger.js";
 import { DomainError } from "../services/errors.js";
 import type { Services } from "../services/index.js";
 import type { RefundStatus } from "../services/refunds.js";
@@ -56,7 +56,7 @@ export function createAdminRouter(deps: { services: Services; sender: Sender; ap
       if (pendingId && conversations) {
         await conversations.updateOutboundStatus(pendingId, "failed", undefined);
       }
-      logger.error({ err, phone }, "customer notification failed");
+      logger.error({ ...safeErrorFields(err), phone: maskPhone(phone) }, "customer notification failed");
       return false;
     }
   }
