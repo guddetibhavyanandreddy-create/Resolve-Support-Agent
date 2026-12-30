@@ -34,6 +34,28 @@ describe("persistent conversations", () => {
     expect(messages[3]).toEqual(expect.objectContaining({ id: failed.id, status: "failed", text: "Delivery failed" }));
   });
 
+  it("reads and changes takeover state and saves human replies with delivery statuses", async () => {
+    const inbound = await conversations.claimInbound("914", "wamid.TAKEOVER", "need a person", NOW);
+    expect(await conversations.getHumanTakeover(inbound.conversationId)).toBe(false);
+    expect(await conversations.setHumanTakeover(inbound.conversationId, true, NOW)).toBe(true);
+    expect(await conversations.getHumanTakeover(inbound.conversationId)).toBe(true);
+
+    const sent = await conversations.saveHumanMessage(inbound.conversationId, "I can help.", "pending", NOW);
+    await conversations.updateOutboundStatus(sent.id, "sent", "wamid.HUMAN-SENT", NOW);
+    const failed = await conversations.saveHumanMessage(inbound.conversationId, "Another reply", "pending", NOW);
+    await conversations.updateOutboundStatus(failed.id, "failed", undefined, NOW);
+
+    const messages = await conversations.messages(inbound.conversationId);
+    expect(messages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: sent.id, sender: "human", text: "I can help.", status: "sent", waMessageId: "wamid.HUMAN-SENT" }),
+      expect.objectContaining({ id: failed.id, sender: "human", text: "Another reply", status: "failed" }),
+    ]));
+    expect(await conversations.setHumanTakeover(inbound.conversationId, false, NOW)).toBe(true);
+    expect(await conversations.getHumanTakeover(inbound.conversationId)).toBe(false);
+    expect(await conversations.setHumanTakeover("CONV-MISSING", true, NOW)).toBe(false);
+    expect(await conversations.getHumanTakeover("CONV-MISSING")).toBeUndefined();
+  });
+
   it("atomically dedupes an inbound id and resumes timed-out processing", async () => {
     const first = await conversations.claimInbound("912", "wamid.SAME", "help", NOW, 1000);
     expect(first.claimed).toBe(true);

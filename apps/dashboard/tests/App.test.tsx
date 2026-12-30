@@ -18,25 +18,44 @@ const stats = {
 };
 
 let fetchMock: ReturnType<typeof vi.fn>;
+let takeoverActive: boolean;
+let failHumanSend: boolean;
+let conversationMessages: Array<Record<string, unknown>>;
 const json = (status: number, body: unknown) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }));
 
 beforeEach(() => {
   sessionStorage.clear();
+  takeoverActive = false;
+  failHumanSend = false;
+  conversationMessages = [{
+    id: 1, conversationId: "CONV-0001", sender: "bot", text: "Could not deliver this reply",
+    status: "failed", attemptCount: 0, createdAt: "2026-10-16T05:00:00.000Z",
+    updatedAt: "2026-10-16T05:00:00.000Z",
+  }];
   fetchMock = vi.fn((url: string, init?: RequestInit) => {
     const auth = (init?.headers as Record<string, string>)?.Authorization;
     if (auth !== `Bearer ${KEY}`) return json(401, { error: "Unauthorized" });
     if (url.endsWith("/admin/stats")) return json(200, stats);
+    if (url.endsWith("/admin/conversations/CONV-0001/takeover") && init?.method === "PATCH") {
+      takeoverActive = (JSON.parse(init.body as string) as { active: boolean }).active;
+      return json(200, { active: takeoverActive });
+    }
+    if (url.endsWith("/admin/conversations/CONV-0001/messages") && init?.method === "POST") {
+      const { text } = JSON.parse(init.body as string) as { text: string };
+      conversationMessages.push({
+        id: conversationMessages.length + 1, conversationId: "CONV-0001", sender: "human", text,
+        status: failHumanSend ? "failed" : "sent", attemptCount: 0,
+        createdAt: "2026-10-16T05:01:00.000Z", updatedAt: "2026-10-16T05:01:00.000Z",
+      });
+      return failHumanSend ? json(502, { error: "Human reply could not be delivered", notified: false }) : json(201, { notified: true, messageId: 2 });
+    }
     if (url.endsWith("/admin/conversations/CONV-0001/messages")) {
-      return json(200, [{
-        id: 1, conversationId: "CONV-0001", sender: "bot", text: "Could not deliver this reply",
-        status: "failed", attemptCount: 0, createdAt: "2026-10-16T05:00:00.000Z",
-        updatedAt: "2026-10-16T05:00:00.000Z",
-      }]);
+      return json(200, conversationMessages);
     }
     if (url.endsWith("/admin/conversations")) {
       return json(200, [{
         id: "CONV-0001", phone: "919876543210", lastMessageAt: "2026-10-16T05:00:00.000Z",
-        createdAt: "2026-10-16T05:00:00.000Z", updatedAt: "2026-10-16T05:00:00.000Z",
+        humanTakeover: takeoverActive, createdAt: "2026-10-16T05:00:00.000Z", updatedAt: "2026-10-16T05:00:00.000Z",
       }]);
     }
     if (url.includes("/admin/tickets/") && url.endsWith("/resolve")) return json(200, { ticket: { ...ticket, status: "resolved" }, notified: true });
@@ -89,6 +108,60 @@ describe("support console", () => {
 
     expect(await screen.findByText("Could not deliver this reply")).toBeTruthy();
     expect(await screen.findByText("Failed")).toBeTruthy();
+  });
+
+  it("toggles takeover and shows the human-handling badge in the list", async () => {
+    const user = await signIn();
+    await user.click(await screen.findByRole("button", { name: "Conversations" }));
+    await user.click(await screen.findByText("CONV-0001"));
+
+    await user.click(await screen.findByRole("button", { name: "Take over" }));
+    expect(await screen.findByRole("button", { name: "Hand back to bot" })).toBeTruthy();
+    expect((await screen.findAllByText("Human handling")).length).toBeGreaterThanOrEqual(1);
+
+    const takeoverCall = fetchMock.mock.calls.find(([url, init]) =>
+      String(url).endsWith("/takeover") && (init as RequestInit).method === "PATCH",
+    );
+    expect(takeoverCall).toBeDefined();
+    expect(JSON.parse((takeoverCall![1] as RequestInit).body as string)).toEqual({ active: true });
+
+    await user.click(screen.getByRole("button", { name: "Hand back to bot" }));
+    expect(await screen.findByRole("button", { name: "Take over" })).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText("Human handling")).toBeNull());
+    const takeoverCalls = fetchMock.mock.calls.filter(([url, init]) =>
+      String(url).endsWith("/takeover") && (init as RequestInit).method === "PATCH",
+    );
+    expect(JSON.parse((takeoverCalls[1][1] as RequestInit).body as string)).toEqual({ active: false });
+  });
+
+  it("sends a human reply and refreshes the chat", async () => {
+    const user = await signIn();
+    await user.click(await screen.findByRole("button", { name: "Conversations" }));
+    await user.click(await screen.findByText("CONV-0001"));
+    await user.click(await screen.findByRole("button", { name: "Take over" }));
+    await user.type(await screen.findByLabelText("Reply as human"), "I can help with that.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(await screen.findByText("I can help with that.")).toBeTruthy();
+    expect(screen.getAllByText("human").length).toBeGreaterThan(0);
+    const sendCall = fetchMock.mock.calls.find(([url, init]) =>
+      String(url).endsWith("/admin/conversations/CONV-0001/messages") && (init as RequestInit).method === "POST",
+    );
+    expect(sendCall).toBeDefined();
+    expect(JSON.parse((sendCall![1] as RequestInit).body as string)).toEqual({ text: "I can help with that." });
+  });
+
+  it("shows a failed status when sending a human reply fails", async () => {
+    failHumanSend = true;
+    const user = await signIn();
+    await user.click(await screen.findByRole("button", { name: "Conversations" }));
+    await user.click(await screen.findByText("CONV-0001"));
+    await user.click(await screen.findByRole("button", { name: "Take over" }));
+    await user.type(await screen.findByLabelText("Reply as human"), "Please check this.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(await screen.findByText("Please check this.")).toBeTruthy();
+    expect(await screen.findAllByText("Failed")).toHaveLength(2);
   });
 
   it("approves a pending refund and warns when WhatsApp could not be notified", async () => {

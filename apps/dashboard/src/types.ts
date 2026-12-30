@@ -55,6 +55,7 @@ export type ConversationMessageStatus = "received" | "processing" | "processed" 
 export interface Conversation {
   id: string;
   phone: string;
+  humanTakeover: boolean;
   lastMessageAt?: string;
   createdAt: string;
   updatedAt: string;

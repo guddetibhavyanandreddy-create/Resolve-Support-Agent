@@ -124,6 +124,13 @@ export function createWebhookRouter(deps: { agent: SupportAgent; store: ChatStor
     }
   }
 
+  async function humanTakeoverActive(conversationId: string, services: Services, deadlineAt: number): Promise<boolean> {
+    return (await beforeDeadline(
+      services.conversations.getHumanTakeover(conversationId),
+      Math.min(deadlineAt, Date.now() + DB_OPERATION_TIMEOUT_MS),
+    )) === true;
+  }
+
   async function handleMessage(msg: WaMessage): Promise<void> {
     const deadlineAt = Date.now() + WEBHOOK_DEADLINE_MS;
     const log = logger.child({ from: maskPhone(msg.from), messageId: msg.id });
@@ -132,6 +139,7 @@ export function createWebhookRouter(deps: { agent: SupportAgent; store: ChatStor
     if (!services?.conversations && !deps.store.markProcessed(msg.id)) return;
 
     let inboundMessageId: number | undefined;
+    let conversationId: string | undefined;
     if (services?.conversations) {
       let claim: Awaited<ReturnType<Services["conversations"]["claimInbound"]>>;
       try {
@@ -146,6 +154,13 @@ export function createWebhookRouter(deps: { agent: SupportAgent; store: ChatStor
       }
       if (!claim.claimed) return;
       inboundMessageId = claim.messageId;
+      conversationId = claim.conversationId;
+
+      if (await humanTakeoverActive(claim.conversationId, services, deadlineAt)) {
+        log.info("human takeover active; inbound message queued for human");
+        await markInboundStatus(claim.messageId!, "processed", log, deadlineAt, services);
+        return;
+      }
 
       if (!msg.text || msg.type !== "text") {
         const delivered = await send(msg.from, "I can only read text messages for now.", log, deadlineAt);
@@ -198,6 +213,17 @@ export function createWebhookRouter(deps: { agent: SupportAgent; store: ChatStor
       } catch (err) {
         log.error(safeErrorFields(err), "fallback follow-up ticket could not be created");
       }
+    }
+
+    if (
+      inboundMessageId !== undefined &&
+      conversationId &&
+      services?.conversations &&
+      await humanTakeoverActive(conversationId, services, deadlineAt)
+    ) {
+      log.info("human takeover active; bot reply skipped");
+      await markInboundStatus(inboundMessageId, "processed", log, deadlineAt, services);
+      return;
     }
 
     const delivered = await send(msg.from, reply, log, deadlineAt);

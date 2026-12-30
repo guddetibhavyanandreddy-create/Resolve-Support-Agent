@@ -25,8 +25,14 @@ beforeEach(async () => {
 });
 afterAll(() => db.close());
 
-function appWith(apiKey: string | undefined = KEY) {
-  const sender = { sendText: async (to: string, body: string) => void sent.push({ to, body }) };
+function appWith(apiKey: string | undefined = KEY, sendFails = false) {
+  const sender = {
+    sendText: async (to: string, body: string) => {
+      if (sendFails) throw new Error("temporary WhatsApp failure");
+      sent.push({ to, body });
+      return { waMessageId: "wamid.ADMIN-HUMAN" };
+    },
+  };
   const app = express();
   app.use(express.json());
   app.use("/admin", createAdminRouter({ services, sender, apiKey }));
@@ -63,6 +69,63 @@ describe("admin API", () => {
       expect(res.body[1]).toEqual(expect.objectContaining({ sender: "bot", text: "Hi", status: "sent", waMessageId: "wamid.OUT" }));
     });
     await request(app).get("/admin/conversations/CONV-9999/messages").set(auth).expect(404);
+  });
+
+  it("toggles human takeover and sends a persisted human reply only while active", async () => {
+    const inbound = await services.conversations.claimInbound("919001234568", "wamid.TAKEOVER-API", "I need a person", NOW);
+    await services.conversations.markInbound(inbound.messageId!, "processed", NOW);
+    const app = appWith();
+
+    await request(app).patch(`/admin/conversations/${inbound.conversationId}/takeover`).send({ active: true }).expect(401);
+    await request(app).post(`/admin/conversations/${inbound.conversationId}/messages`).send({ text: "Hello" }).expect(401);
+    await request(app).patch(`/admin/conversations/${inbound.conversationId}/takeover`).set(auth).send({ active: "yes" }).expect(400);
+
+    await request(app)
+      .patch(`/admin/conversations/${inbound.conversationId}/takeover`)
+      .set(auth)
+      .send({ active: true })
+      .expect(200, { active: true });
+
+    await request(app)
+      .post(`/admin/conversations/${inbound.conversationId}/messages`)
+      .set(auth)
+      .send({ text: "Hello, I can help." })
+      .expect(201)
+      .then((res) => expect(res.body.notified).toBe(true));
+
+    expect(sent).toEqual([{ to: "919001234568", body: "Hello, I can help." }]);
+    expect(await services.conversations.messages(inbound.conversationId)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sender: "human", text: "Hello, I can help.", status: "sent", waMessageId: "wamid.ADMIN-HUMAN" }),
+    ]));
+
+    await request(app)
+      .patch(`/admin/conversations/${inbound.conversationId}/takeover`)
+      .set(auth)
+      .send({ active: false })
+      .expect(200, { active: false });
+    await request(app)
+      .post(`/admin/conversations/${inbound.conversationId}/messages`)
+      .set(auth)
+      .send({ text: "I should not be sent" })
+      .expect(409);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("records a failed human reply when WhatsApp rejects the send", async () => {
+    const inbound = await services.conversations.claimInbound("919001234569", "wamid.TAKEOVER-FAIL", "I need a person", NOW);
+    await services.conversations.setHumanTakeover(inbound.conversationId, true, NOW);
+    const app = appWith(KEY, true);
+
+    await request(app)
+      .post(`/admin/conversations/${inbound.conversationId}/messages`)
+      .set(auth)
+      .send({ text: "Hello" })
+      .expect(502);
+
+    expect((await services.conversations.messages(inbound.conversationId)).at(-1)).toEqual(
+      expect.objectContaining({ sender: "human", text: "Hello", status: "failed" }),
+    );
+    expect(sent).toHaveLength(0);
   });
 
   it("lists tickets and filters by status", async () => {

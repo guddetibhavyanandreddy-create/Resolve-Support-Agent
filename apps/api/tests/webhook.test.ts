@@ -193,6 +193,70 @@ describe("WhatsApp webhook", () => {
     }
   });
 
+  it("marks inbound messages processed without invoking the bot during human takeover", async () => {
+    let agentCalls = 0;
+    const phone = "919876543211";
+    const { app, sent, services, close } = await appWithPersistentConversations({
+      agent: async () => {
+        agentCalls += 1;
+        return "bot reply";
+      },
+    });
+
+    try {
+      const existing = await services.conversations.claimInbound(phone, "wamid.BEFORE-TAKEOVER", "earlier", new Date());
+      await services.conversations.markInbound(existing.messageId!, "processed");
+      await services.conversations.setHumanTakeover(existing.conversationId, true);
+
+      const body = JSON.stringify(buildTextWebhook({ from: phone, text: "please help", messageId: "wamid.DURING-TAKEOVER" }));
+      await request(app).post("/webhook").set("Content-Type", "application/json").send(body).expect(200);
+      await vi.waitFor(async () => {
+        const messages = await services.conversations.messages(existing.conversationId);
+        expect(messages.find((message) => message.waMessageId === "wamid.DURING-TAKEOVER")?.status).toBe("processed");
+      });
+
+      expect(agentCalls).toBe(0);
+      expect(sent).toHaveLength(0);
+    } finally {
+      await close();
+    }
+  });
+
+  it("re-checks takeover after the agent returns and suppresses its reply", async () => {
+    const phone = "919876543212";
+    let signalAgentStarted!: () => void;
+    let releaseAgent!: () => void;
+    const agentStarted = new Promise<void>((resolve) => { signalAgentStarted = resolve; });
+    const agentPaused = new Promise<void>((resolve) => { releaseAgent = resolve; });
+    const { app, sent, services, close } = await appWithPersistentConversations({
+      agent: async () => {
+        signalAgentStarted();
+        await agentPaused;
+        return "late bot reply";
+      },
+    });
+
+    try {
+      const body = JSON.stringify(buildTextWebhook({ from: phone, text: "need support", messageId: "wamid.TAKEOVER-RACE" }));
+      await request(app).post("/webhook").set("Content-Type", "application/json").send(body).expect(200);
+      await agentStarted;
+
+      const [conversation] = await services.conversations.list();
+      expect(conversation).toBeDefined();
+      await services.conversations.setHumanTakeover(conversation.id, true);
+      releaseAgent();
+
+      await vi.waitFor(async () => {
+        const messages = await services.conversations.messages(conversation.id);
+        expect(messages.find((message) => message.waMessageId === "wamid.TAKEOVER-RACE")?.status).toBe("processed");
+      });
+      expect(sent).toHaveLength(0);
+    } finally {
+      releaseAgent();
+      await close();
+    }
+  });
+
   it("sends one fallback within 60 seconds when a tool finishes after the deadline", async () => {
     const phone = "919876543210";
     let refundCalls = 0;

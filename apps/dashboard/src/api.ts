@@ -46,6 +46,10 @@ export function createApi(adminKey: string, options: Options = {}) {
     rejectRefund: (id: string, reason: string) => post<{ refund: Refund } & ActionResult>(`/refunds/${id}/reject`, { reason }),
     conversations: () => request<Conversation[]>("/conversations"),
     conversationMessages: (id: string) => request<ConversationMessage[]>(`/conversations/${encodeURIComponent(id)}/messages`),
+    setConversationTakeover: (id: string, active: boolean) =>
+      request<{ active: boolean }>(`/conversations/${encodeURIComponent(id)}/takeover`, { method: "PATCH", body: JSON.stringify({ active }) }),
+    sendConversationMessage: (id: string, text: string) =>
+      post<{ messageId: number } & ActionResult>(`/conversations/${encodeURIComponent(id)}/messages`, { text }),
   };
 }
 

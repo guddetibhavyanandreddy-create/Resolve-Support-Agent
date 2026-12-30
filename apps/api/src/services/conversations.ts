@@ -6,6 +6,7 @@ export type ConversationMessageStatus = "received" | "processing" | "processed" 
 export interface Conversation {
   id: string;
   phone: string;
+  humanTakeover: boolean;
   lastMessageAt?: string;
   createdAt: string;
   updatedAt: string;
@@ -144,6 +145,10 @@ export class ConversationRepo {
     return rows[0];
   }
 
+  async saveHumanMessage(conversationId: string, text: string, status: "pending" | "sent" | "failed" = "pending", now = new Date()) {
+    return this.saveOutbound(conversationId, "human", text, undefined, status, now);
+  }
+
   async saveOutboundForPhone(phone: string, sender: "bot" | "human", text: string, waMessageId: string | undefined, status: "pending" | "sent" | "failed", now = new Date()) {
     const { rows } = await this.db.query<{ id: string }>(
       `SELECT id FROM conversations WHERE phone = $1`,
@@ -164,13 +169,15 @@ export class ConversationRepo {
 
   async list(): Promise<Conversation[]> {
     const { rows } = await this.db.query<any>(
-      `SELECT id, phone, last_message_at AS "lastMessageAt", created_at AS "createdAt", updated_at AS "updatedAt"
+      `SELECT id, phone, human_takeover AS "humanTakeover",
+              last_message_at AS "lastMessageAt", created_at AS "createdAt", updated_at AS "updatedAt"
        FROM conversations
        ORDER BY COALESCE(last_message_at, updated_at) DESC, created_at DESC`,
     );
     return rows.map((r) => ({
       id: r.id,
       phone: r.phone,
+      humanTakeover: r.humanTakeover,
       lastMessageAt: r.lastMessageAt ?? undefined,
       createdAt: r.createdAt,
       updatedAt: r.updatedAt,
@@ -179,7 +186,8 @@ export class ConversationRepo {
 
   async get(conversationId: string): Promise<Conversation | undefined> {
     const { rows } = await this.db.query<any>(
-      `SELECT id, phone, last_message_at AS "lastMessageAt", created_at AS "createdAt", updated_at AS "updatedAt"
+      `SELECT id, phone, human_takeover AS "humanTakeover",
+              last_message_at AS "lastMessageAt", created_at AS "createdAt", updated_at AS "updatedAt"
        FROM conversations
        WHERE id = $1`,
       [conversationId],
@@ -188,10 +196,32 @@ export class ConversationRepo {
     return {
       id: rows[0].id,
       phone: rows[0].phone,
+      humanTakeover: rows[0].humanTakeover,
       lastMessageAt: rows[0].lastMessageAt ?? undefined,
       createdAt: rows[0].createdAt,
       updatedAt: rows[0].updatedAt,
     };
+  }
+
+  async getHumanTakeover(conversationId: string): Promise<boolean | undefined> {
+    const { rows } = await this.db.query<{ active: boolean }>(
+      `SELECT human_takeover AS active
+       FROM conversations
+       WHERE id = $1`,
+      [conversationId],
+    );
+    return rows[0]?.active;
+  }
+
+  async setHumanTakeover(conversationId: string, active: boolean, now = new Date()): Promise<boolean> {
+    const { rows } = await this.db.query<{ id: string }>(
+      `UPDATE conversations
+       SET human_takeover = $2, updated_at = $3
+       WHERE id = $1
+       RETURNING id`,
+      [conversationId, active, now.toISOString()],
+    );
+    return rows.length > 0;
   }
 
   async messages(conversationId: string): Promise<ConversationMessage[]> {

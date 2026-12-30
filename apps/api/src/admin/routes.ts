@@ -71,6 +71,49 @@ export function createAdminRouter(deps: { services: Services; sender: Sender; ap
     res.json(await conversations.messages(pid(req)));
   }));
 
+  router.patch("/conversations/:id/takeover", wrap(async (req, res) => {
+    const { active } = z.object({ active: z.boolean() }).strict().parse(req.body);
+    const updated = await conversations.setHumanTakeover(pid(req), active);
+    if (!updated) return void res.sendStatus(404);
+    res.json({ active });
+  }));
+
+  router.post("/conversations/:id/messages", wrap(async (req, res) => {
+    const conversationId = pid(req);
+    const { text } = z.object({ text: z.string().trim().min(1).max(4096) }).strict().parse(req.body);
+    const conversation = await conversations.get(conversationId);
+    if (!conversation) return void res.sendStatus(404);
+    if (!(await conversations.getHumanTakeover(conversationId))) {
+      return void res.status(409).json({ error: "Human takeover is not active for this conversation" });
+    }
+
+    const message = await conversations.saveHumanMessage(conversationId, text);
+    if (!(await conversations.getHumanTakeover(conversationId))) {
+      await conversations.updateOutboundStatus(message.id, "failed", undefined);
+      return void res.status(409).json({ error: "Human takeover ended before the reply could be sent" });
+    }
+
+    let sent: Awaited<ReturnType<Sender["sendText"]>>;
+    try {
+      sent = await deps.sender.sendText(conversation.phone, text);
+    } catch (err) {
+      try {
+        await conversations.updateOutboundStatus(message.id, "failed", undefined);
+      } catch (statusError) {
+        logger.error({ ...safeErrorFields(statusError), phone: maskPhone(conversation.phone) }, "human reply failure status could not be recorded");
+      }
+      logger.error({ ...safeErrorFields(err), phone: maskPhone(conversation.phone) }, "human reply could not be delivered");
+      return void res.status(502).json({ error: "Human reply could not be delivered", notified: false });
+    }
+
+    try {
+      await conversations.updateOutboundStatus(message.id, "sent", sent && "waMessageId" in sent ? sent.waMessageId : undefined);
+    } catch (err) {
+      logger.error({ ...safeErrorFields(err), phone: maskPhone(conversation.phone) }, "human reply success status could not be recorded");
+    }
+    res.status(201).json({ notified: true, messageId: message.id });
+  }));
+
   router.get("/stats", wrap(async (_req, res) => {
     const all = await tickets.all();
     const count = <T extends string>(items: T[]) => items.reduce<Record<string, number>>((m, k) => ((m[k] = (m[k] ?? 0) + 1), m), {});
