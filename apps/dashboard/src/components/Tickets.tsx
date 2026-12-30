@@ -33,7 +33,7 @@ function Detail({ ticket, api, onResult, onError, onDone }: { ticket: Ticket } &
     <aside className="card detail">
       <h2>{ticket.id}: {ticket.subject}</h2>
       <p className="muted">
-        {titleCase(ticket.category)} · {titleCase(ticket.priority)} priority · {maskPhone(ticket.phone)}
+        {titleCase(ticket.category)} · <span className={`badge ${ticket.priority}`}>{titleCase(ticket.priority)} priority</span> · {maskPhone(ticket.phone)}
         {ticket.orderId && <> · {ticket.orderId}</>}
       </p>
       <p>{ticket.description}</p>
@@ -81,26 +81,33 @@ export function Tickets({ api, refreshKey, onResult, onError }: Props) {
             <option value="resolved">Resolved</option>
           </select>
         </div>
-        {loading && !data && <p className="muted">Loading...</p>}
-        {error && <p className="error">{error.message}</p>}
-        {data && data.length === 0 && <p className="muted">No tickets yet. Chat with the agent and they will appear here.</p>}
+        {loading && !data && <p className="page-state" role="status">Loading tickets...</p>}
+        {error && (
+          <div className="page-state error-state" role="alert">
+            <p>{error.message}</p>
+            <button onClick={reload}>Retry</button>
+          </div>
+        )}
+        {data && data.length === 0 && <p className="page-state" role="status">No tickets yet. Chat with the agent and they will appear here.</p>}
         {data && data.length > 0 && (
-          <table>
-            <thead>
-              <tr><th>Ticket</th><th>Customer</th><th>Category</th><th>Status</th><th>Created</th></tr>
-            </thead>
-            <tbody>
-              {[...data].reverse().map((t) => (
-                <tr key={t.id} className={t.id === selectedId ? "selected" : ""} onClick={() => setSelectedId(t.id)}>
-                  <td>{t.id}</td>
-                  <td>{maskPhone(t.phone)}</td>
-                  <td>{titleCase(t.category)}</td>
-                  <td><span className={`badge ${t.status}`}>{titleCase(t.status)}</span></td>
-                  <td>{formatDate(t.createdAt)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="table-scroll">
+            <table className="tickets-table">
+              <thead>
+                <tr><th>Ticket</th><th>Customer</th><th>Category</th><th>Status</th><th className="date-cell">Created</th></tr>
+              </thead>
+              <tbody>
+                {[...data].reverse().map((t) => (
+                  <tr key={t.id} className={t.id === selectedId ? "selected" : ""} onClick={() => setSelectedId(t.id)}>
+                    <td>{t.id}</td>
+                    <td>{maskPhone(t.phone)}</td>
+                    <td>{titleCase(t.category)}</td>
+                    <td><span className={`badge ${t.status}`}>{titleCase(t.status)}</span></td>
+                    <td className="date-cell">{formatDate(t.createdAt)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
       {selected && <Detail ticket={selected} api={api} onResult={onResult} onError={onError} onDone={reload} />}

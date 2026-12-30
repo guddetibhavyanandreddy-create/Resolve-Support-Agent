@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ApiError, createApi } from "../api";
+import { Logo } from "./Logo";
 
 export function Login({ onLogin }: { onLogin: (key: string) => void }) {
   const [key, setKey] = useState("");
@@ -25,7 +26,8 @@ export function Login({ onLogin }: { onLogin: (key: string) => void }) {
   return (
     <main className="login">
       <form className="card" onSubmit={submit}>
-        <h1>ResolveAI Console</h1>
+        <Logo variant="login" />
+        <h1>Sign in</h1>
         <p className="muted">Sign in with the admin key from your API's .env file.</p>
         <label htmlFor="key">Admin key</label>
         <input id="key" type="password" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" />

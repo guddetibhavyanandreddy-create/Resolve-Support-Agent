@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../src/App";
@@ -20,6 +20,15 @@ const stats = {
 let fetchMock: ReturnType<typeof vi.fn>;
 let takeoverActive: boolean;
 let failHumanSend: boolean;
+let failConversationList: boolean;
+let conversationList: Array<{
+  id: string;
+  phone: string;
+  lastMessageAt: string;
+  humanTakeover: boolean;
+  createdAt: string;
+  updatedAt: string;
+}>;
 let conversationMessages: Array<Record<string, unknown>>;
 const json = (status: number, body: unknown) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }));
 
@@ -27,6 +36,11 @@ beforeEach(() => {
   sessionStorage.clear();
   takeoverActive = false;
   failHumanSend = false;
+  failConversationList = false;
+  conversationList = [{
+    id: "CONV-0001", phone: "919876543210", lastMessageAt: "2026-10-16T05:00:00.000Z",
+    humanTakeover: false, createdAt: "2026-10-16T05:00:00.000Z", updatedAt: "2026-10-16T05:00:00.000Z",
+  }];
   conversationMessages = [{
     id: 1, conversationId: "CONV-0001", sender: "bot", text: "Could not deliver this reply",
     status: "failed", attemptCount: 0, createdAt: "2026-10-16T05:00:00.000Z",
@@ -53,10 +67,10 @@ beforeEach(() => {
       return json(200, conversationMessages);
     }
     if (url.endsWith("/admin/conversations")) {
-      return json(200, [{
-        id: "CONV-0001", phone: "919876543210", lastMessageAt: "2026-10-16T05:00:00.000Z",
-        humanTakeover: takeoverActive, createdAt: "2026-10-16T05:00:00.000Z", updatedAt: "2026-10-16T05:00:00.000Z",
-      }]);
+      if (failConversationList) return json(500, { error: "Conversation list unavailable" });
+      return json(200, conversationList.map((conversation) =>
+        conversation.id === "CONV-0001" ? { ...conversation, humanTakeover: takeoverActive } : conversation,
+      ));
     }
     if (url.includes("/admin/tickets/") && url.endsWith("/resolve")) return json(200, { ticket: { ...ticket, status: "resolved" }, notified: true });
     if (url.includes("/admin/tickets")) return json(200, [ticket]);
@@ -92,6 +106,45 @@ describe("support console", () => {
     expect(screen.getByText("67%")).toBeTruthy();
   });
 
+  it("shows the five latest conversations and opens the selected chat", async () => {
+    conversationList = Array.from({ length: 6 }, (_, index) => {
+      const timestamp = new Date(Date.UTC(2026, 9, 20 - index, 5)).toISOString();
+      return {
+        id: `CONV-000${index + 1}`,
+        phone: `91987654321${index}`,
+        lastMessageAt: timestamp,
+        humanTakeover: index % 2 === 1,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      };
+    });
+    const user = await signIn();
+
+    expect(await screen.findByRole("img", { name: "3 handled by bot, 3 handled by human" })).toBeTruthy();
+    const table = screen.getByRole("table");
+    expect(within(table).getAllByRole("row")).toHaveLength(6);
+    expect(screen.queryByText("CONV-0006")).toBeNull();
+    await user.click(screen.getByRole("row", { name: "Open conversation CONV-0001" }));
+    expect(await screen.findByRole("heading", { name: "••••3210" })).toBeTruthy();
+    expect(await screen.findByText("CONV-0001 on WhatsApp")).toBeTruthy();
+  });
+
+  it("keeps ticket numbers visible when the overview conversation request fails", async () => {
+    failConversationList = true;
+    await signIn();
+
+    expect(await screen.findByText("Total tickets")).toBeTruthy();
+    expect(await screen.findByText("Conversation list unavailable")).toBeTruthy();
+    expect(screen.getByText("Could not load conversation counts. Conversation list unavailable")).toBeTruthy();
+  });
+
+  it("opens all conversations from the overview", async () => {
+    const user = await signIn();
+    await user.click(await screen.findByRole("button", { name: "View all" }));
+
+    expect(await screen.findByRole("region", { name: "Conversations and chat" })).toBeTruthy();
+  });
+
   it("shows a ticket's timeline with the phone number masked", async () => {
     const user = await signIn();
     await user.click(await screen.findByRole("button", { name: "Tickets" }));
@@ -107,7 +160,20 @@ describe("support console", () => {
     await user.click(await screen.findByText("CONV-0001"));
 
     expect(await screen.findByText("Could not deliver this reply")).toBeTruthy();
-    expect(await screen.findByText("Failed")).toBeTruthy();
+    expect(await screen.findByText("Not delivered")).toBeTruthy();
+  });
+
+  it("filters the loaded conversation list and returns to the list from chat", async () => {
+    const user = await signIn();
+    await user.click(await screen.findByRole("button", { name: "Conversations" }));
+    await user.click(screen.getByRole("button", { name: "Human", exact: true }));
+    expect(await screen.findByText("No human-handling conversations.")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Bot", exact: true }));
+    expect(await screen.findByText("CONV-0001")).toBeTruthy();
+    await user.click(screen.getByText("CONV-0001"));
+    await user.click(screen.getByRole("button", { name: "Back to conversations" }));
+    expect(await screen.findByText("CONV-0001")).toBeTruthy();
   });
 
   it("toggles takeover and shows the human-handling badge in the list", async () => {
@@ -143,7 +209,7 @@ describe("support console", () => {
     await user.click(screen.getByRole("button", { name: "Send" }));
 
     expect(await screen.findByText("I can help with that.")).toBeTruthy();
-    expect(screen.getAllByText("human").length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/^Human,/).length).toBeGreaterThan(0);
     const sendCall = fetchMock.mock.calls.find(([url, init]) =>
       String(url).endsWith("/admin/conversations/CONV-0001/messages") && (init as RequestInit).method === "POST",
     );
@@ -161,7 +227,7 @@ describe("support console", () => {
     await user.click(screen.getByRole("button", { name: "Send" }));
 
     expect(await screen.findByText("Please check this.")).toBeTruthy();
-    expect(await screen.findAllByText("Failed")).toHaveLength(2);
+    expect(await screen.findAllByText("Not delivered")).toHaveLength(2);
   });
 
   it("approves a pending refund and warns when WhatsApp could not be notified", async () => {
