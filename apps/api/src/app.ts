@@ -9,6 +9,7 @@ import { createWebhookRouter } from "./whatsapp/webhook.js";
 
 export function createApp(deps: { agent: SupportAgent; store: ChatStore; services: Services; sender: Sender; adminApiKey?: string; dashboardOrigin?: string }) {
   const app = express();
+  if (process.env.NODE_ENV === "production") app.set("trust proxy", 1);
   // Keep the raw body: Meta's signature is computed over the exact bytes.
   app.use(express.json({ verify: (req, _res, buf) => void (req.rawBody = buf) }));
   app.get("/health", (_req, res) => res.json({ status: "ok" }));

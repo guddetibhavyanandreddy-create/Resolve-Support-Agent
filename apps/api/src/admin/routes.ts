@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import rateLimit from "express-rate-limit";
 import { Router, type NextFunction, type Request, type RequestHandler, type Response } from "express";
 import { z } from "zod";
 import { logger, maskPhone, safeErrorFields } from "../logger.js";
@@ -11,12 +12,24 @@ import type { Sender } from "../whatsapp/client.js";
 const pid = (req: Request) => String(req.params.id);
 const sha = (v: string) => createHash("sha256").update(v).digest();
 
+function failedAdminAuthLimit(apiKey?: string): RequestHandler {
+  return rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 10,
+    skip: () => !apiKey,
+    skipSuccessfulRequests: true,
+    requestWasSuccessful: (_req, res) => res.locals.adminAuthenticated === true,
+    handler: (_req, res) => res.status(429).json({ error: "Too many failed admin key attempts. Wait before trying again." }),
+  });
+}
+
 /** Bearer-token auth with a constant-time comparison. Disabled (503) until ADMIN_API_KEY is configured. */
 function auth(apiKey?: string): RequestHandler {
   return (req, res, next) => {
     if (!apiKey) return void res.status(503).json({ error: "Admin API disabled. Set ADMIN_API_KEY." });
     const token = (req.header("authorization") ?? "").replace(/^Bearer\s+/i, "");
     if (!timingSafeEqual(sha(token), sha(apiKey))) return void res.status(401).json({ error: "Unauthorized" });
+    res.locals.adminAuthenticated = true;
     next();
   };
 }
@@ -37,6 +50,7 @@ const REFUND_STATUSES = ["approved", "pending_review", "rejected"] as const;
 export function createAdminRouter(deps: { services: Services; sender: Sender; apiKey?: string }) {
   const { tickets, refunds, resolution, conversations } = deps.services;
   const router = Router();
+  router.use(failedAdminAuthLimit(deps.apiKey));
   router.use(auth(deps.apiKey));
 
   /** Tell the customer about the outcome. A failed notification never fails the admin action. */

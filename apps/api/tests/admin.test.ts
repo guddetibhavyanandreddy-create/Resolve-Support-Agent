@@ -53,6 +53,41 @@ describe("admin API", () => {
     await request(app).get("/admin/tickets").set("Authorization", "Bearer wrong").expect(401);
   });
 
+  it("limits failed admin keys per IP without counting authenticated requests", async () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    let app: ReturnType<typeof express>;
+    try {
+      const { createApp } = await import("../src/app.js");
+      const { ChatStore } = await import("../src/store/chatStore.js");
+      app = createApp({
+        agent: { reply: async () => "" },
+        store: new ChatStore(),
+        services,
+        sender: { sendText: async () => {} },
+        adminApiKey: KEY,
+      });
+    } finally {
+      if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previousNodeEnv;
+    }
+
+    expect(app!.get("trust proxy")).toBe(1);
+    for (let i = 0; i < 12; i++) {
+      await request(app!).get("/admin/not-a-route").set("X-Forwarded-For", "203.0.113.10").set(auth).expect(404);
+    }
+    for (let i = 0; i < 10; i++) {
+      await request(app!).get("/admin/not-a-route").set("X-Forwarded-For", "203.0.113.10").set("Authorization", "Bearer wrong").expect(401);
+    }
+    await request(app!).get("/admin/not-a-route").set("X-Forwarded-For", "203.0.113.11").set("Authorization", "Bearer wrong").expect(401);
+    await request(app!)
+      .get("/admin/not-a-route")
+      .set("X-Forwarded-For", "203.0.113.10")
+      .set("Authorization", "Bearer wrong")
+      .expect(429)
+      .then((res) => expect(res.body.error).toMatch(/too many failed admin key attempts/i));
+  });
+
   it("lists and retrieves conversations only with a valid key", async () => {
     const claim = await services.conversations.claimInbound("919001234567", "wamid.ADMIN", "hello", NOW);
     await services.conversations.markInbound(claim.messageId!, "processed", NOW);

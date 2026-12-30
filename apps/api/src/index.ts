@@ -2,7 +2,7 @@ import { createApp } from "./app.js";
 import { createSupportAgent } from "./agent/graph.js";
 import { keyNameFor } from "./agent/model.js";
 import { fallbackModelFromConfig, hasLlmKey, modelFromConfig } from "./agent/modelFromConfig.js";
-import { config } from "./config.js";
+import { assertProductionConfig, config } from "./config.js";
 import { connectDb, createCheckpointer } from "./db/connect.js";
 import { runMigrations } from "./db/migrate.js";
 import { logger } from "./logger.js";
@@ -10,6 +10,10 @@ import { createServices } from "./services/index.js";
 import { ChatStore } from "./store/chatStore.js";
 import { WhatsAppClient } from "./whatsapp/client.js";
 
+assertProductionConfig();
+if (process.env.NODE_ENV === "production" && !config.DATABASE_CA_CERT?.trim()) {
+  logger.warn("DATABASE_CA_CERT is not set; Postgres certificate verification is disabled");
+}
 if (!hasLlmKey()) logger.warn(`${keyNameFor(config.LLM_PROVIDER)} is not set; the agent will fail until you add it to .env`);
 if (!config.ADMIN_API_KEY) logger.warn("ADMIN_API_KEY is not set; /admin endpoints are disabled");
 
