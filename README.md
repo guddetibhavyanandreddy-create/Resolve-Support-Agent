@@ -1,155 +1,165 @@
-# ResolveAI: WhatsApp Customer Resolution Agent
+<p align="center">
+  <img src="apps/dashboard/public/favicon.svg" width="72" alt="ResolveAI logo">
+</p>
 
-An AI agent that lives inside WhatsApp and actually **resolves** customer complaints instead of just logging them. It answers policy questions, looks up orders, cancels unshipped orders, issues in-policy refunds on the spot, routes bigger decisions to a human, and keeps customers updated on WhatsApp.
+<h1 align="center">ResolveAI</h1>
 
-Built with **Node.js, Express, TypeScript, LangGraph + LangChain, Postgres (Supabase) and the WhatsApp Cloud API**. The AI model is swappable: Claude, Google Gemini or NVIDIA-hosted open models. New to LangChain/LangGraph? Start with [docs/LANGCHAIN-LANGGRAPH-GUIDE.md](docs/LANGCHAIN-LANGGRAPH-GUIDE.md).
+A WhatsApp customer support agent that answers questions, handles orders and refunds within set rules, and lets a human take over.
 
-## What a conversation looks like
+## Overview
 
-> **Customer:** my earbuds stopped working, can I get a refund?
-> **Agent:** Sorry about that! Order ORD-1001 was delivered 3 days ago, so it's within our 7-day window. Shall I file the refund of Rs 2,499?
-> **Customer:** yes
-> **Agent:** Done. Your refund is approved and will reach your payment method in 5-7 business days. Ticket TKT-0001 is closed.
+![ResolveAI overview dashboard](docs/screenshots/overview.png)
 
-A Rs 5,999 smart-watch refund is different: the agent files it, tells the customer it needs team approval, and a support agent approves it through the admin API. The customer then gets a WhatsApp update.
+## What it does
 
-## Architecture
+- Answers customer questions using FAQs stored in the codebase.
+- Looks up orders and their delivery status.
+- Checks refund eligibility and cancellation rules before acting.
+- Creates support tickets and routes cases that need human review.
+- Saves WhatsApp conversations and messages in the database for the dashboard.
+- Lets a human take over a conversation, reply to the customer, and hand it back to the bot.
+
+## Conversations and human takeover
+
+![ResolveAI conversations page](docs/screenshots/conversations.png)
+
+The conversation list and full chat view let support staff review message history.
+
+![ResolveAI human takeover view](docs/screenshots/takeover.png)
+
+When human takeover is active, the bot pauses replies for that conversation. A support agent can send a WhatsApp reply or hand the conversation back to the bot.
+
+## How it works
 
 ```mermaid
 flowchart LR
-  U[Customer on WhatsApp] --> M[Meta Cloud API]
-  M -->|webhook| E[Express API]
-  E --> S{Signature valid?\nDuplicate?\nRate limited?}
-  S -->|ok| G[LangGraph agent\nagent node and tools node]
-  G <--> L[Claude]
-  G --> R[Resolution service\nlimits enforced in code]
-  R --> DB[(Postgres on Supabase\norders, tickets, refunds)]
-  G -.->|conversation memory| DB
-  G --> K[Knowledge base]
-  G -->|reply| M
-  AD[Support team] -->|Bearer key| ADM[Admin API]
-  ADM --> R
-  ADM -->|status update| M
+  W[Customer on WhatsApp] --> M[WhatsApp Cloud API]
+  M --> H[Webhook]
+  H --> V[Verify signature and deduplicate inbound message]
+  V --> DB[(Postgres database)]
+  DB --> T{Human takeover active?}
+  T -->|Yes| Q[Save inbound message for human]
+  T -->|No| A[AI agent]
+  A --> K[FAQ knowledge in code]
+  A --> O[Order, refund, cancellation and ticket tools]
+  O <--> DB
+  A --> S[Save bot reply]
+  S --> M
+  Q --> D[Dashboard via protected admin API]
+  D -->|Human reply| DB
+  D -->|Send reply| M
+  D -->|Hand back| T
 ```
 
-## Agent tools
+## Engineering details
 
-| Tool | Purpose |
-| --- | --- |
-| `search_faq` | Policy answers from the knowledge base |
-| `list_my_orders`, `get_order` | Order status and tracking |
-| `check_refund_eligibility` | 7-day refund window, enforced in code |
-| `request_refund` | Auto-approves refunds up to the limit; larger ones escalate for human approval |
-| `cancel_order` | Cancels orders that have not shipped |
-| `create_ticket` | Delivery, product, billing and other issues |
-| `list_my_tickets`, `get_ticket` | Ticket status and timeline |
-| `escalate_to_human` | Flag a ticket for a human support agent |
+- **Webhook signatures:** the API checks the WhatsApp HMAC signature against the raw request body when `WA_APP_SECRET` is configured. The check is skipped when that setting is absent.
+- **Duplicate messages:** inbound WhatsApp message IDs have a database uniqueness constraint and are claimed atomically to prevent duplicate processing.
+- **AI time limits and retries:** an individual model call has an 18-second timeout. The agent has a 38-second deadline, and a webhook has a 55-second deadline. The application allows at most two retries of a model call; provider SDK retries are disabled. A configured `LLM_FALLBACK_MODEL` is tried after a primary-model 503 or timeout. Tool actions are not repeated as part of model retries.
+- **Refund and cancellation rules:** only delivered orders within the seven-day refund window are eligible. One active refund per order is allowed. Auto-approval is bounded by a per-refund limit and a rolling 30-day customer limit. Orders can only be cancelled before shipment.
+- **Phone privacy:** phone numbers are masked in logs and in the dashboard conversation list.
+- **Row-level security:** migrations enable row-level security on application and conversation tables. The repository does not define SQL policies for those tables.
 
-## Admin API (support team)
+## Tech stack
 
-All routes need `Authorization: Bearer <ADMIN_API_KEY>`; the API is disabled until the key is set.
+- Node.js and TypeScript
+- Express API
+- LangGraph and LangChain for the agent and tools
+- PostgreSQL (including Supabase-compatible connections); PGlite for isolated API tests
+- WhatsApp Cloud API
+- React and Vite dashboard
+- Vitest for API and dashboard tests
+- Model integrations for Google Gemini, Anthropic, and an NVIDIA-compatible OpenAI endpoint
 
-| Route | Purpose |
-| --- | --- |
-| `GET /admin/tickets?status=` | List tickets (open, escalated, resolved) |
-| `GET /admin/tickets/:id` | Ticket with full audit timeline |
-| `POST /admin/tickets/:id/resolve` | Resolve and notify the customer |
-| `GET /admin/refunds?status=` | List refunds (pending_review, approved, rejected) |
-| `POST /admin/refunds/:id/approve` / `reject` | Human decision, customer notified |
-| `GET /admin/stats` | Ticket and refund counts, refunded amount, auto-resolution rate |
+## Run it locally
 
-## Design decisions
+### Requirements
 
-- **The model never owns identity.** The customer's phone number comes from the WhatsApp payload, not from tool arguments, so the model cannot read or change anyone else's orders, tickets or refunds.
-- **Limits live in code, not the prompt.** Refund window, auto-approval ceiling, one refund per order, ticket caps and cancellation rules are enforced by `ResolutionService`. The model gets the error back and adapts.
-- **Human-in-the-loop by design.** Anything above the auto-approval limit becomes an escalated ticket with an audit trail, and a human decision triggers a customer notification.
-- **Postgres with real guarantees:** every resolution runs in a transaction, partial unique indexes make the database itself refuse duplicate refunds even under a race, and Row Level Security keeps Supabase's public API from reading any table. Conversation memory lives in a separate `langgraph` schema. See [docs/DATABASE.md](docs/DATABASE.md).
-- **Audit timeline** on every ticket records who did what (agent, system, admin).
-- **Every tool input is validated with zod**, and tool JSON schemas are generated from the same definitions.
-- **No existence leaks.** "Order not found" and "not your order" return the same message.
-- **Webhook safety:** timing-safe HMAC signature check over the raw body, fast 200 ack, message-ID dedupe, per-user rate limit.
-- **Admin safety:** constant-time key comparison, notification failures never fail the admin action.
-- **LangGraph state machine:** an agent node and a tools node with a conditional edge, a recursion limit as a step cap, per-customer memory via a checkpointer, and message trimming. A failed run resets that customer's thread so it can never be left half-finished.
-- **Testable by design:** the LLM and WhatsApp sender are injected, so everything runs in tests with fakes (60 API tests against a real Postgres engine, plus 12 dashboard tests).
+- Node.js and npm
+- PostgreSQL connection details for the API
+- A model provider credential
+- WhatsApp Cloud API credentials and a publicly reachable webhook tunnel to test real WhatsApp messages
 
-## Choosing the AI model
+The repository does not declare supported Node.js or npm version ranges. Automated API tests use PGlite and fakes, so they do not require a live database, model provider, or WhatsApp connection.
 
-Set `LLM_PROVIDER` in `.env`; the agent graph is identical for all of them because LangChain gives every provider the same chat-model interface.
+### Install and configure the API
 
-| `LLM_PROVIDER` | Key | Notes |
-| --- | --- | --- |
-| `gemini` | `GOOGLE_API_KEY` (free key from Google AI Studio) | Free tier is rate-limited; check your limits in AI Studio |
-| `nvidia` | `NVIDIA_API_KEY` (from build.nvidia.com) | Open models via an OpenAI-compatible endpoint |
-| `anthropic` | `ANTHROPIC_API_KEY` | Claude |
+There is no root package manifest; install dependencies in each app directory.
 
-Use `LLM_MODEL` to override the default model name. Whatever you pick **must support tool calling**, and provider model names change often, so copy the current name from the provider's docs.
-
-## Project structure
-
-```
-apps/api/
-  src/agent/      LangGraph agent (graph.ts), tools, system prompt
-  src/services/   orders, tickets, refunds, resolution rules, knowledge base
-  src/admin/      support-team API
-  src/db/         Postgres connection, migrations, LangGraph memory
-  src/store/      webhook dedupe and rate limit (in-memory)
-  migrations/     SQL schema, applied automatically on startup
-  src/whatsapp/   webhook router, signature check, send client
-  tests/          vitest + supertest
-apps/dashboard/   React support console (tickets, refund approvals, stats)
-```
-
-## Run locally
-
-```bash
+```powershell
 cd apps/api
-cp .env.example .env        # set DATABASE_URL (Supabase), LLM_PROVIDER + its key, ADMIN_API_KEY for /admin
 npm install
-npm run migrate             # optional: create/update tables (also runs on startup)
-npm run chat                # talk to the agent in your terminal
-npm run dev                 # start the server on :3000
+Copy-Item .env.example .env
+```
+
+Set the required database, model-provider, admin, and WhatsApp values in `apps/api/.env`, using the variable names documented in `apps/api/.env.example`. Do not commit `.env`.
+
+Apply database migrations and start the API:
+
+```powershell
+npm run migrate
+npm run dev
+```
+
+The development API listens on port 3000.
+
+### Start the dashboard
+
+In another terminal, from the repository root:
+
+```powershell
+cd apps/dashboard
+npm install
+npm run dev
+```
+
+Open the Vite URL shown in the terminal. Sign in through the dashboard with the admin key configured for the API.
+
+### Connect WhatsApp
+
+1. Configure a Meta app with the WhatsApp Cloud API and obtain its required credentials.
+2. Start a tunnel to local port 3000, for example with `ngrok http 3000`.
+3. In the Meta webhook configuration, use your tunnel's public URL followed by `/webhook`, set the same verification token as `WA_VERIFY_TOKEN`, and subscribe to `messages`.
+4. Configure the WhatsApp credentials and app secret in `apps/api/.env`, then send a message to the configured test number.
+
+Meta account setup, credentials, and tunnel URLs are specific to your environment and are not included here.
+
+## Tests
+
+From `apps/api`:
+
+```powershell
+npm test -- --maxWorkers=1 --isolate=false
+```
+
+From `apps/dashboard`:
+
+```powershell
 npm test
 ```
 
-Try the admin API:
+Latest local test runs:
 
-```bash
-curl -H "Authorization: Bearer $ADMIN_API_KEY" localhost:3000/admin/stats
-```
+- API: 85 passed, 2 todo (12 test files).
+- Dashboard: 20 passed (3 test files).
 
-### Test the WhatsApp pipeline without Meta
-```bash
-cd apps/api
-npm run simulate -- --from 919876543210 "refund my earbuds"
-```
-This posts a Meta-shaped, correctly signed message to your running API. If `--from` is a number on your Meta recipient list, the agent's reply arrives on that real phone. Meta only delivers real inbound messages once the app is published or the WhatsApp account is subscribed to it, so the simulator is the quickest way to develop and to record a demo.
+The API command uses one worker without per-file isolation to avoid contention while the PGlite test databases are initialized.
 
-### Run the support console
-```bash
-cd apps/dashboard && npm install && npm run dev   # http://localhost:5173
-```
-Sign in with your `ADMIN_API_KEY`. See [apps/dashboard/README.md](apps/dashboard/README.md).
+## Known limits
 
-### Connect WhatsApp
-1. Create a Meta developer app, add WhatsApp, and note the test number's `PHONE_NUMBER_ID` and an access token.
-2. Run `ngrok http 3000`, set the webhook URL to `https://<id>.ngrok.app/webhook` with your `WA_VERIFY_TOKEN`, and subscribe to `messages`.
-3. Fill `WA_ACCESS_TOKEN`, `WA_PHONE_NUMBER_ID`, `WA_APP_SECRET` in `.env` and message the test number.
+- There is a small race if takeover begins after the webhook's final takeover check but before a bot reply is sent.
+- FAQs are stored in code and searched by keyword; there is no FAQ management screen.
+- Takeover records whether it is active, but does not record who changed it or when.
+- The application has no multi-business or tenant support.
+- Two API tests are marked todo: confirmation before refund/cancellation actions, and per-phone rate limiting.
 
-## Roadmap
+## Next steps
 
-- [x] Agent loop, tools, validation, tests, CI
-- [x] WhatsApp webhook with signature check, dedupe, rate limiting
-- [x] Refunds with auto-approval limit, order cancellation, human escalation
-- [x] Ticket audit timeline, admin API, customer notifications, stats
-- [x] Agent rebuilt on LangGraph + LangChain
-- [x] Postgres on Supabase: tables, migrations, transactions, RLS, persistent conversation memory
-- [ ] LangGraph `interrupt()` for in-graph human approval of large refunds
-- [ ] LangSmith tracing
-- [ ] BullMQ queue, retries and template messages for notifications outside the 24h window
-- [x] React support console on top of the admin API (apps/dashboard)
-- [ ] Embedding-based FAQ search
-- [ ] Deployment + demo video
+- Add FAQ management to the dashboard.
+- Choose and configure production hosting.
+- Add support for multiple businesses.
 
-## Notes
+## Details not verified in the repository
 
-Demo mode seeds sample orders for each new number; connect a real order system for production. Free-form replies work within 24h of a customer's last message; notifications outside that window need pre-approved templates. Check Meta's current pricing before quoting costs.
+- The supported Node.js and npm version ranges are not declared.
+- Production hosting requirements and deployment configuration are not specified.
