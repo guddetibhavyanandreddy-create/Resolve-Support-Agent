@@ -3,6 +3,7 @@ import type { Api } from "../api";
 import { formatDate, maskPhone, titleCase } from "../format";
 import type { ActionResult, Ticket, TicketStatus } from "../types";
 import { useLoad } from "../useLoad";
+import { ServerRequestState } from "./ServerRequestState";
 
 interface Props {
   api: Api;
@@ -66,12 +67,16 @@ function Detail({ ticket, api, onResult, onError, onDone }: { ticket: Ticket } &
 export function Tickets({ api, refreshKey, onResult, onError }: Props) {
   const [status, setStatus] = useState<TicketStatus | "">("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const { data, error, loading, reload } = useLoad(() => api.tickets(status || undefined), [api, status, refreshKey]);
+  const { data, error, loading, waking, retryExhausted, reload } = useLoad(
+    (options) => api.tickets(status || undefined, options),
+    [api, status, refreshKey],
+  );
   const selected = data?.find((t) => t.id === selectedId);
 
   return (
     <section className="split">
       <div>
+        <ServerRequestState waking={waking} retryExhausted={retryExhausted} onRetry={reload} />
         <div className="toolbar">
           <label htmlFor="status">Status</label>
           <select id="status" value={status} onChange={(e) => setStatus(e.target.value as TicketStatus | "")}>
@@ -81,8 +86,8 @@ export function Tickets({ api, refreshKey, onResult, onError }: Props) {
             <option value="resolved">Resolved</option>
           </select>
         </div>
-        {loading && !data && <p className="page-state" role="status">Loading tickets...</p>}
-        {error && (
+        {loading && !data && !waking && <p className="page-state" role="status">Loading tickets...</p>}
+        {error && !retryExhausted && (
           <div className="page-state error-state" role="alert">
             <p>{error.message}</p>
             <button onClick={reload}>Retry</button>

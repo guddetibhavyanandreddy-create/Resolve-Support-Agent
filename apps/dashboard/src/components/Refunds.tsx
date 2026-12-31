@@ -3,6 +3,7 @@ import type { Api } from "../api";
 import { formatDate, formatInr, maskPhone, titleCase } from "../format";
 import type { ActionResult, Refund } from "../types";
 import { useLoad } from "../useLoad";
+import { ServerRequestState } from "./ServerRequestState";
 
 interface Props {
   api: Api;
@@ -14,7 +15,10 @@ interface Props {
 const ORDER = { pending_review: 0, approved: 1, rejected: 2 } as const;
 
 export function Refunds({ api, refreshKey, onResult, onError }: Props) {
-  const { data, error, loading, reload } = useLoad(() => api.refunds(), [api, refreshKey]);
+  const { data, error, loading, waking, retryExhausted, reload } = useLoad(
+    (options) => api.refunds(undefined, options),
+    [api, refreshKey],
+  );
   const [rejecting, setRejecting] = useState<string | null>(null);
   const [reason, setReason] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -33,6 +37,9 @@ export function Refunds({ api, refreshKey, onResult, onError }: Props) {
     }
   }
 
+  if (waking || retryExhausted) {
+    return <ServerRequestState waking={waking} retryExhausted={retryExhausted} onRetry={reload} />;
+  }
   if (loading && !data) return <p className="page-state" role="status">Loading refunds...</p>;
   if (error) {
     return (

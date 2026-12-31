@@ -3,6 +3,7 @@ import type { Api } from "../api";
 import { formatDate, formatInr, maskPhone, percent } from "../format";
 import type { Conversation } from "../types";
 import { useLoad } from "../useLoad";
+import { ServerRequestState } from "./ServerRequestState";
 
 function Metric({ label, value, hint, className = "" }: { label: string; value: string | number; hint?: string; className?: string }) {
   return (
@@ -22,8 +23,8 @@ interface Props {
 }
 
 export function Overview({ api, refreshKey, onViewAll, onOpenConversation }: Props) {
-  const stats = useLoad(() => api.stats(), [api, refreshKey]);
-  const conversations = useLoad(() => api.conversations(), [api, refreshKey]);
+  const stats = useLoad((options) => api.stats(options), [api, refreshKey]);
+  const conversations = useLoad((options) => api.conversations(options), [api, refreshKey]);
   const latestConversations = [...(conversations.data ?? [])]
     .sort((a, b) => (b.lastMessageAt ?? "").localeCompare(a.lastMessageAt ?? ""))
     .slice(0, 5);
@@ -40,6 +41,8 @@ export function Overview({ api, refreshKey, onViewAll, onOpenConversation }: Pro
 
   return (
     <section className="overview">
+      <ServerRequestState waking={stats.waking} retryExhausted={stats.retryExhausted} onRetry={stats.reload} />
+      <ServerRequestState waking={conversations.waking} retryExhausted={conversations.retryExhausted} onRetry={conversations.reload} />
       {stats.data ? (
         <>
           <div className="overview-ticket-stats card" aria-label="Ticket numbers">
@@ -57,14 +60,14 @@ export function Overview({ api, refreshKey, onViewAll, onOpenConversation }: Pro
         </>
       ) : (
         <div className={`overview-stats-state card${stats.error ? " error-state" : ""}`} role={stats.error ? "alert" : "status"}>
-          {stats.loading ? (
+          {stats.loading && !stats.waking ? (
             <p>Loading ticket and refund numbers...</p>
-          ) : (
+          ) : stats.error && !stats.retryExhausted ? (
             <>
-              <p>{stats.error?.message ?? "Could not load ticket and refund numbers."}</p>
+              <p>{stats.error.message}</p>
               <button onClick={stats.reload}>Retry</button>
             </>
-          )}
+          ) : null}
         </div>
       )}
 
@@ -74,10 +77,10 @@ export function Overview({ api, refreshKey, onViewAll, onOpenConversation }: Pro
             <h2 id="latest-conversations-title">Latest conversations</h2>
             <button type="button" onClick={onViewAll}>View all</button>
           </div>
-          {conversations.loading && !conversations.data && (
+          {conversations.loading && !conversations.data && !conversations.waking && (
             <p className="overview-state" role="status">Loading conversations...</p>
           )}
-          {conversations.error && (
+          {conversations.error && !conversations.retryExhausted && (
             <div className="overview-state error-state" role="alert">
               <p>{conversations.error.message}</p>
               <button onClick={conversations.reload}>Retry</button>
@@ -124,10 +127,10 @@ export function Overview({ api, refreshKey, onViewAll, onOpenConversation }: Pro
 
         <section className="card overview-replying-card" aria-labelledby="who-is-replying-title">
           <h2 id="who-is-replying-title">Who is replying</h2>
-          {conversations.loading && !conversations.data && (
+          {conversations.loading && !conversations.data && !conversations.waking && (
             <p className="overview-state" role="status">Loading conversations...</p>
           )}
-          {conversations.error && (
+          {conversations.error && !conversations.retryExhausted && (
             <p className="overview-state error-state" role="alert">
               Could not load conversation counts. {conversations.error.message}
             </p>

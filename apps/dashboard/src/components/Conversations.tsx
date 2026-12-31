@@ -3,6 +3,7 @@ import type { Api } from "../api";
 import { maskPhone } from "../format";
 import type { Conversation, ConversationMessage } from "../types";
 import { useLoad } from "../useLoad";
+import { ServerRequestState } from "./ServerRequestState";
 
 type ConversationFilter = "all" | "bot" | "human";
 
@@ -28,7 +29,10 @@ export function Conversations({
   refreshKey: number;
   initialSelectedId?: string | null;
 }) {
-  const { data, error, loading, reload } = useLoad(() => api.conversations(), [api, refreshKey]);
+  const { data, error, loading, waking, retryExhausted, reload } = useLoad(
+    (options) => api.conversations(options),
+    [api, refreshKey],
+  );
   const [selectedId, setSelectedId] = useState<string | null>(initialSelectedId);
   const selected = data?.find((conversation) => conversation.id === selectedId);
   const [filter, setFilter] = useState<ConversationFilter>("all");
@@ -36,7 +40,7 @@ export function Conversations({
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const messages = useLoad(
-    () => selected ? api.conversationMessages(selected.id) : Promise.resolve([] as ConversationMessage[]),
+    (options) => selected ? api.conversationMessages(selected.id, options) : Promise.resolve([] as ConversationMessage[]),
     [api, selected?.id, refreshKey],
   );
   const newestMessageRef = useRef<HTMLDivElement>(null);
@@ -88,7 +92,11 @@ export function Conversations({
     }
   }
 
-  if (loading && !data) return <p className="conversation-state" role="status">Loading conversations...</p>;
+  if (loading && !data && !waking) return <p className="conversation-state" role="status">Loading conversations...</p>;
+  if (waking && !data) return <ServerRequestState waking={waking} retryExhausted={retryExhausted} onRetry={reload} />;
+  if (error && !data && retryExhausted) {
+    return <ServerRequestState waking={waking} retryExhausted={retryExhausted} onRetry={reload} />;
+  }
   if (error && !data) {
     return (
       <div className="conversation-state card" role="alert">
@@ -104,6 +112,7 @@ export function Conversations({
   return (
     <section className={`conversation-layout${selected ? " has-selection" : ""}`} aria-label="Conversations and chat">
       <div className="card conversation-list-panel" aria-label="Conversation list">
+        <ServerRequestState waking={waking} retryExhausted={retryExhausted} onRetry={reload} />
         <div className="conversation-filters" role="group" aria-label="Filter conversations">
           {(["all", "bot", "human"] as ConversationFilter[]).map((value) => (
             <button
@@ -117,7 +126,7 @@ export function Conversations({
             </button>
           ))}
         </div>
-        {error && (
+        {error && !retryExhausted && (
           <div className="conversation-inline-error" role="alert">
             <span>{error.message}</span>
             <button onClick={reload}>Retry</button>
@@ -178,7 +187,12 @@ export function Conversations({
           </div>
 
           {actionError && <p className="error conversation-action-error" role="alert">{actionError}</p>}
-          {messages.error && (
+          <ServerRequestState
+            waking={messages.waking}
+            retryExhausted={messages.retryExhausted}
+            onRetry={messages.reload}
+          />
+          {messages.error && !messages.retryExhausted && (
             <div className="conversation-inline-error" role="alert">
               <span>{messages.error.message}</span>
               <button onClick={messages.reload}>Retry</button>
@@ -186,7 +200,7 @@ export function Conversations({
           )}
 
           <div className="chat" aria-label="Conversation messages">
-            {messages.loading && !messages.data && <p className="conversation-state muted" role="status">Loading messages...</p>}
+            {messages.loading && !messages.data && !messages.waking && <p className="conversation-state muted" role="status">Loading messages...</p>}
             {messages.data?.length === 0 && !messages.loading && <p className="conversation-state muted" role="status">No messages yet.</p>}
             {chatMessages.map((message, index) => {
               const previous = chatMessages[index - 1];
